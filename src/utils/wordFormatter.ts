@@ -249,7 +249,6 @@ class WordFormatter {
       // 6. 有序条目 1. 2. 3.
       const orderedMatch = line.match(/^\s*(\d+)[.)]\s+(.+)$/)
       if (orderedMatch?.[1] && orderedMatch[2]) {
-        // 判断下一条非空行是不是紧接的另一个编号条目（连续列表才用 <ol>；若中间夹了正文说明，则保留原编号 1./2./3. 防 Word 重置成 1.）
         const nextNonEmpty = this.peekNextNonEmptyLine(lines, i + 1)
         const isContiguousList = /^\d+[.)]\s+/.test(nextNonEmpty)
 
@@ -330,10 +329,12 @@ class WordFormatter {
 
       switch (insertType.value) {
         case 'replace':
+          // 删除选中的原文，用新内容替换
           range.insertHtml(html, 'Replace')
           break
         case 'append':
-          range.insertHtml(html, 'End')
+          // 保留选中的原文，在其后另起段落追加新内容
+          range.insertHtml(html, 'After')
           break
         case 'newLine':
           range.insertHtml(html, 'After')
@@ -362,8 +363,7 @@ class WordFormatter {
       case 'append':
         await Word.run(async context => {
           const range = context.document.getSelection()
-          range.insertText(paragraph[0] ?? '', 'End')
-          for (const text of paragraph.slice(1).reverse()) {
+          for (const text of paragraph.slice().reverse()) {
             range.insertParagraph(text, 'After')
           }
           await context.sync()
