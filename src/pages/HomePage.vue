@@ -144,24 +144,53 @@
             <div
               class="group max-w-[95%] rounded-md border border-border-secondary p-1.5 text-sm leading-[1.45] wrap-break-word text-main/90 shadow-sm group-[.assistant]:bg-bg-tertiary group-[.assistant]:text-left group-[.user]:bg-accent/10 group-[.user]:whitespace-pre-wrap"
             >
-              <template v-for="(segment, idx) in renderSegments(msg)" :key="idx">
+              <!-- 等待首字输出时的动态思考/计时指示器 -->
+              <div
+                v-if="isCurrentGenerating(msg, index) && !getMessageText(msg).trim()"
+                class="flex items-center gap-2 px-1 py-0.5 text-xs font-medium text-accent"
+              >
+                <Loader2 :size="14" class="animate-spin" />
+                <span>正在思考与生成中... {{ thinkingSeconds.toFixed(1) }}s</span>
+              </div>
+
+              <template v-else>
+                <template v-for="(segment, idx) in renderSegments(msg)" :key="idx">
+                  <div
+                    v-if="segment.type === 'text' && msg instanceof AIMessage"
+                    class="geo-chat-md"
+                    v-html="WordFormatter.toDisplayHtml(segment.text)"
+                  />
+                  <span v-else-if="segment.type === 'text'">{{ segment.text.trim() }}</span>
+                  <details
+                    v-else
+                    :open="isCurrentGenerating(msg, index)"
+                    class="mb-1 rounded-sm border border-border-secondary bg-bg-secondary"
+                  >
+                    <summary class="cursor-pointer list-none p-1 text-xs font-semibold text-secondary">
+                      {{ isCurrentGenerating(msg, index) ? `思考过程 (${thinkingSeconds.toFixed(1)}s)...` : '思考过程' }}
+                    </summary>
+                    <pre class="m-0 p-1 text-xs wrap-break-word whitespace-pre-wrap text-secondary">{{
+                      segment.text.trim()
+                    }}</pre>
+                  </details>
+                </template>
+
+                <!-- 正在流式输出正文时的底部动态状态条 -->
                 <div
-                  v-if="segment.type === 'text' && msg instanceof AIMessage"
-                  class="geo-chat-md"
-                  v-html="WordFormatter.toDisplayHtml(segment.text)"
-                />
-                <span v-else-if="segment.type === 'text'">{{ segment.text.trim() }}</span>
-                <details v-else class="mb-1 rounded-sm border border-border-secondary bg-bg-secondary">
-                  <summary class="cursor-pointer list-none p-1 text-sm font-semibold text-secondary">
-                    Thought process
-                  </summary>
-                  <pre class="m-0 p-1 text-xs wrap-break-word whitespace-pre-wrap text-secondary">{{
-                    segment.text.trim()
-                  }}</pre>
-                </details>
+                  v-if="isCurrentGenerating(msg, index)"
+                  class="mt-1 flex items-center gap-1.5 border-t border-border-secondary/60 pt-1 text-xs text-accent"
+                >
+                  <Loader2 :size="12" class="animate-spin" />
+                  <span>正在输出... {{ thinkingSeconds.toFixed(1) }}s</span>
+                </div>
               </template>
             </div>
-            <div v-if="msg instanceof AIMessage" class="flex flex-wrap gap-1">
+
+            <!-- 回复操作栏（生成完成后显示：替换、追加、复制、再次生成、删除 + 耗时） -->
+            <div
+              v-if="msg instanceof AIMessage && !isCurrentGenerating(msg, index)"
+              class="flex flex-wrap items-center gap-1"
+            >
               <CustomButton
                 :title="t('replaceSelectedText')"
                 text=""
@@ -211,6 +240,12 @@
                 :disabled="loading"
                 @click="deleteMessage(msg)"
               />
+              <span
+                v-if="getReplyDuration(msg)"
+                class="ml-1 text-[11px] text-secondary"
+              >
+                {{ getReplyDuration(msg) }}s
+              </span>
             </div>
           </div>
         </div>
@@ -310,6 +345,7 @@ import {
   Copy,
   FileText,
   History,
+  Loader2,
   MessageSquare,
   Plus,
   RotateCcw,
@@ -321,7 +357,7 @@ import {
 } from '@lucide/vue'
 import { useStorage } from '@vueuse/core'
 import { v4 as uuidv4 } from 'uuid'
-import { computed, nextTick, onBeforeMount, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeMount, onBeforeUnmount, ref, toRaw, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 
@@ -359,8 +395,9 @@ const savedPrompts = ref<SavedPrompt[]>([])
 const selectedPromptId = ref<string>('')
 const customSystemPrompt = ref<string>('')
 
-// 记录每条提问使用的 systemPrompt，便于点击“再次生成”时保持原专业角色
+// 用 toRaw 后的对象作为 key，防止 Vue Proxy 导致 WeakMap 匹配不到
 const promptSystemMap = new WeakMap<Message, string>()
+const replyDurationMap = new WeakMap<Message, string>()
 
 function loadSavedPrompts() {
   const stored = localStorage.getItem('savedPrompts')
@@ -414,6 +451,37 @@ const threadId = useStorage(localStorageKey.threadId, uuidv4())
 const showCheckpoints = ref(false)
 const saver = new IndexedDBSaver()
 const currentCheckpointId = ref<string>('')
+
+// 思考/生成实时计时状态
+const thinkingSeconds = ref(0)
+let thinkingTimer: ReturnType<typeof setInterval> | null = null
+
+function startThinkingTimer() {
+  stopThinkingTimer()
+  thinkingSeconds.value = 0
+  const startMs = Date.now()
+  thinkingTimer = setInterval(() => {
+    thinkingSeconds.value = (Date.now() - startMs) / 1000
+  }, 100)
+}
+
+function stopThinkingTimer(targetAiMsg?: Message) {
+  if (thinkingTimer) {
+    clearInterval(thinkingTimer)
+    thinkingTimer = null
+  }
+  if (targetAiMsg && thinkingSeconds.value > 0 && getMessageText(targetAiMsg).trim()) {
+    replyDurationMap.set(toRaw(targetAiMsg), thinkingSeconds.value.toFixed(1))
+  }
+}
+
+function getReplyDuration(msg: Message): string | undefined {
+  return replyDurationMap.get(toRaw(msg))
+}
+
+function isCurrentGenerating(msg: Message, index: number): boolean {
+  return loading.value && msg instanceof AIMessage && index === displayHistory.value.length - 1
+}
 
 // 划词实时感知状态
 const showQuickPanel = ref(true)
@@ -583,6 +651,7 @@ function stopGeneration() {
     abortController.value.abort()
     abortController.value = null
   }
+  stopThinkingTimer(history.value[history.value.length - 1])
   loading.value = false
 }
 
@@ -648,6 +717,7 @@ async function sendMessage() {
 
   loading.value = true
   abortController.value = new AbortController()
+  startThinkingTimer()
 
   try {
     await processChat(fullMessage, undefined)
@@ -657,9 +727,12 @@ async function sendMessage() {
     } else {
       logDiagnostic('error', '[Chat] Failed to send message', { error, threadId: threadId.value })
       messageUtil.error(t('failedToResponse'))
-      history.value.pop()
+      if (history.value.length > 0 && history.value[history.value.length - 1] instanceof AIMessage && !getMessageText(history.value[history.value.length - 1]).trim()) {
+        history.value.pop()
+      }
     }
   } finally {
+    stopThinkingTimer(history.value[history.value.length - 1])
     loading.value = false
     abortController.value = null
   }
@@ -689,6 +762,7 @@ async function applyQuickAction(actionKey: keyof typeof buildInPrompt) {
 
   loading.value = true
   abortController.value = new AbortController()
+  startThinkingTimer()
 
   try {
     await processChat(userMessage, systemMessage)
@@ -698,9 +772,12 @@ async function applyQuickAction(actionKey: keyof typeof buildInPrompt) {
     } else {
       logDiagnostic('error', '[Chat] Failed to process action', { error, threadId: threadId.value })
       messageUtil.error(t('failedToProcessAction'))
-      history.value.pop()
+      if (history.value.length > 0 && history.value[history.value.length - 1] instanceof AIMessage && !getMessageText(history.value[history.value.length - 1]).trim()) {
+        history.value.pop()
+      }
     }
   } finally {
+    stopThinkingTimer(history.value[history.value.length - 1])
     loading.value = false
     abortController.value = null
   }
@@ -724,7 +801,7 @@ function deleteMessage(aiMsg: Message) {
   }
 }
 
-// 再次生成此条回复
+// 再次生成此条回复（重建干净的 HumanMessage，避免 Vue Proxy / 历史状态干扰）
 async function regenerateMessage(aiMsg: Message) {
   if (loading.value) return
   if (!checkApiKey()) return
@@ -745,10 +822,17 @@ async function regenerateMessage(aiMsg: Message) {
     return
   }
 
-  const targetHuman = history.value[humanIdx] as HumanMessage
-  const savedSys = promptSystemMap.get(targetHuman)
+  const oldHuman = history.value[humanIdx] as HumanMessage
+  const humanText = getMessageText(oldHuman)
+  if (!humanText.trim()) {
+    messageUtil.error('原提问内容为空，无法重新生成')
+    return
+  }
 
-  // 回退到此轮对话前并重新发送
+  const savedSys = promptSystemMap.get(toRaw(oldHuman))
+  const freshHuman = new HumanMessage(humanText)
+
+  // 回退到此轮对话前
   history.value = history.value.slice(0, humanIdx)
   if (mode.value === 'agent') {
     threadId.value = uuidv4()
@@ -759,17 +843,22 @@ async function regenerateMessage(aiMsg: Message) {
 
   loading.value = true
   abortController.value = new AbortController()
+  startThinkingTimer()
 
   try {
-    await processChat(targetHuman, savedSys)
+    await processChat(freshHuman, savedSys)
   } catch (error) {
     if (error instanceof Error && error.name === 'AbortError') {
       messageUtil.info(t('generationStop'))
     } else {
       logDiagnostic('error', '[Chat] Failed to regenerate message', { error, threadId: threadId.value })
       messageUtil.error(t('failedToResponse'))
+      if (history.value.length > 0 && history.value[history.value.length - 1] instanceof AIMessage && !getMessageText(history.value[history.value.length - 1]).trim()) {
+        history.value.pop()
+      }
     }
   } finally {
+    stopThinkingTimer(history.value[history.value.length - 1])
     loading.value = false
     abortController.value = null
   }
@@ -806,12 +895,16 @@ async function processChat(userMessage: HumanMessage, systemMessage?: string) {
   const finalSystemMessage =
     systemMessage || customSystemPrompt.value || (isAgentMode ? agentPrompt(lang) : standardPrompt(lang))
 
-  promptSystemMap.set(userMessage, finalSystemMessage)
+  promptSystemMap.set(toRaw(userMessage), finalSystemMessage)
   const defaultSystemMessage = new SystemMessage(finalSystemMessage)
 
+  errorIssue.value = false
   history.value.push(userMessage)
 
-  const finalMessages = [defaultSystemMessage, ...history.value]
+  // 用 toRaw 解包，保证传给 LangChain / IndexedDB 的是纯净消息对象而非 Vue Proxy
+  const rawHistory = history.value.map(m => toRaw(m))
+  const finalMessages = [defaultSystemMessage, ...rawHistory]
+
   const providerConfigs: Record<string, ProviderConfig> = {
     official: {
       provider: 'official',
@@ -862,6 +955,7 @@ async function processChat(userMessage: HumanMessage, systemMessage?: string) {
   }
 
   history.value.push(new AIMessage(''))
+  await scrollToBottom()
 
   if (isAgentMode) {
     const tools = getActiveTools()
@@ -921,6 +1015,12 @@ async function processChat(userMessage: HumanMessage, systemMessage?: string) {
       messageUtil.error(t('somethingWentWrong'))
     }
     errorIssue.value = null
+
+    // 若失败且占位的 AI 回复仍为空，清除该空气泡避免留下小白点
+    const lastMsg = history.value[history.value.length - 1]
+    if (lastMsg instanceof AIMessage && !getMessageText(lastMsg).trim()) {
+      history.value.pop()
+    }
     return
   }
 
@@ -1146,6 +1246,7 @@ onBeforeMount(async () => {
 
 onBeforeUnmount(() => {
   if (selectionTimer) clearTimeout(selectionTimer)
+  stopThinkingTimer()
   try {
     if (typeof Office !== 'undefined' && Office.context?.document?.removeHandlerAsync) {
       Office.context.document.removeHandlerAsync(Office.EventType.DocumentSelectionChanged, {
