@@ -175,18 +175,18 @@
                   </details>
                 </template>
 
-                <!-- 正在流式输出正文时的底部动态状态条 -->
+                <!-- 正在流式输出正文时的底部动态状态条（含实时字数） -->
                 <div
                   v-if="isCurrentGenerating(msg, index)"
                   class="mt-1 flex items-center gap-1.5 border-t border-border-secondary/60 pt-1 text-xs text-accent"
                 >
                   <Loader2 :size="12" class="animate-spin" />
-                  <span>正在输出... {{ thinkingSeconds.toFixed(1) }}s</span>
+                  <span>正在输出... {{ thinkingSeconds.toFixed(1) }}s · {{ getReplyCharCount(msg) }} 字</span>
                 </div>
               </template>
             </div>
 
-            <!-- 回复操作栏（生成完成后显示：替换、追加、复制、再次生成、删除 + 耗时） -->
+            <!-- 回复操作栏（生成完成后显示：替换、追加、复制、再次生成、删除 + 字数与耗时） -->
             <div
               v-if="msg instanceof AIMessage && !isCurrentGenerating(msg, index)"
               class="flex flex-wrap items-center gap-1"
@@ -240,11 +240,8 @@
                 :disabled="loading"
                 @click="deleteMessage(msg)"
               />
-              <span
-                v-if="getReplyDuration(msg)"
-                class="ml-1 text-[11px] text-secondary"
-              >
-                {{ getReplyDuration(msg) }}s
+              <span class="ml-1 text-[11px] text-secondary">
+                {{ getReplyCharCount(msg) }} 字<template v-if="getReplyDuration(msg)"> · {{ getReplyDuration(msg) }}s</template>
               </span>
             </div>
           </div>
@@ -395,7 +392,6 @@ const savedPrompts = ref<SavedPrompt[]>([])
 const selectedPromptId = ref<string>('')
 const customSystemPrompt = ref<string>('')
 
-// 用 toRaw 后的对象作为 key，防止 Vue Proxy 导致 WeakMap 匹配不到
 const promptSystemMap = new WeakMap<Message, string>()
 const replyDurationMap = new WeakMap<Message, string>()
 
@@ -477,6 +473,11 @@ function stopThinkingTimer(targetAiMsg?: Message) {
 
 function getReplyDuration(msg: Message): string | undefined {
   return replyDurationMap.get(toRaw(msg))
+}
+
+function getReplyCharCount(msg: Message): number {
+  const clean = WordFormatter.stripMarkdown(cleanMessageText(msg))
+  return clean.replace(/\s+/g, '').length
 }
 
 function isCurrentGenerating(msg: Message, index: number): boolean {
@@ -783,7 +784,6 @@ async function applyQuickAction(actionKey: keyof typeof buildInPrompt) {
   }
 }
 
-// 删除此条问答对
 function deleteMessage(aiMsg: Message) {
   if (loading.value) return
   const aiIdx = history.value.indexOf(aiMsg)
@@ -801,7 +801,6 @@ function deleteMessage(aiMsg: Message) {
   }
 }
 
-// 再次生成此条回复（重建干净的 HumanMessage，避免 Vue Proxy / 历史状态干扰）
 async function regenerateMessage(aiMsg: Message) {
   if (loading.value) return
   if (!checkApiKey()) return
@@ -832,7 +831,6 @@ async function regenerateMessage(aiMsg: Message) {
   const savedSys = promptSystemMap.get(toRaw(oldHuman))
   const freshHuman = new HumanMessage(humanText)
 
-  // 回退到此轮对话前
   history.value = history.value.slice(0, humanIdx)
   if (mode.value === 'agent') {
     threadId.value = uuidv4()
@@ -901,7 +899,6 @@ async function processChat(userMessage: HumanMessage, systemMessage?: string) {
   errorIssue.value = false
   history.value.push(userMessage)
 
-  // 用 toRaw 解包，保证传给 LangChain / IndexedDB 的是纯净消息对象而非 Vue Proxy
   const rawHistory = history.value.map(m => toRaw(m))
   const finalMessages = [defaultSystemMessage, ...rawHistory]
 
@@ -1016,7 +1013,6 @@ async function processChat(userMessage: HumanMessage, systemMessage?: string) {
     }
     errorIssue.value = null
 
-    // 若失败且占位的 AI 回复仍为空，清除该空气泡避免留下小白点
     const lastMsg = history.value[history.value.length - 1]
     if (lastMsg instanceof AIMessage && !getMessageText(lastMsg).trim()) {
       history.value.pop()
