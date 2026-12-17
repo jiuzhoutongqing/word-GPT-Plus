@@ -17,7 +17,7 @@
       <div class="flex justify-between rounded-sm p-1">
         <div class="flex flex-1 items-center gap-2 text-accent">
           <Sparkles :size="18" />
-          <span class="text-sm font-semibold text-main">Word GPT+</span>
+          <span class="text-sm font-semibold text-main">Geology</span>
         </div>
         <div class="flex items-center gap-1 rounded-md border border-accent/10">
           <CustomButton
