@@ -244,19 +244,19 @@
 import type { Message } from '@langchain/core/messages'
 import { AIMessage, HumanMessage, SystemMessage } from '@langchain/core/messages'
 import {
-  BookOpen,
+  Activity,
   BotMessageSquare,
-  CheckCircle,
   Copy,
-  FileCheck,
   FileText,
+  FlaskConical,
   Globe,
+  GraduationCap,
   History,
+  Layers,
   MessageSquare,
   Plus,
   Send,
   Settings,
-  Sparkle,
   Sparkles,
   Square,
 } from '@lucide/vue'
@@ -277,8 +277,7 @@ import CheckPointsPage from '@/pages/checkPointsPage.vue'
 import { getActiveTools } from '@/utils/activeTools'
 import { messageContentToText, restoreChatMessages } from '@/utils/chatMessages'
 import { checkAuth } from '@/utils/common'
-import type { buildInPrompt } from '@/utils/constant'
-import { getBuiltInPrompt } from '@/utils/constant'
+import { type buildInPrompt, defaultGeoSavedPrompts, getBuiltInPrompt } from '@/utils/constant'
 import { logDiagnostic } from '@/utils/diagnostics'
 import { localStorageKey } from '@/utils/enum'
 import { message as messageUtil } from '@/utils/message'
@@ -303,14 +302,25 @@ const customSystemPrompt = ref<string>('')
 
 function loadSavedPrompts() {
   const stored = localStorage.getItem('savedPrompts')
+  let parsed: SavedPrompt[] = []
   if (stored) {
     try {
-      savedPrompts.value = JSON.parse(stored)
+      parsed = JSON.parse(stored)
     } catch (error) {
       logDiagnostic('error', '[Prompts] Error loading saved prompts', { error })
-      savedPrompts.value = []
+      parsed = []
     }
   }
+
+  // 自动合并地学教研预设提示词（仅补充缺失项，不覆盖用户后续自行修改的内容）
+  const existingIds = new Set(parsed.map(p => p.id))
+  const missingGeoPrompts = defaultGeoSavedPrompts.filter(p => !existingIds.has(p.id))
+  const merged = [...missingGeoPrompts, ...parsed]
+
+  if (missingGeoPrompts.length > 0) {
+    localStorage.setItem('savedPrompts', JSON.stringify(merged))
+  }
+  savedPrompts.value = merged
 }
 
 function loadSelectedPrompt() {
@@ -355,17 +365,17 @@ const displayHistory = computed(() => {
   return history.value.filter(msg => !(msg instanceof SystemMessage))
 })
 
-// Quick actions
+// Quick actions (地学教研高频快捷按钮)
 const quickActions: {
   key: keyof typeof buildInPrompt
   label: string
   icon: Component
 }[] = [
-  { key: 'translate', label: t('translate'), icon: Globe },
-  { key: 'polish', label: t('polish'), icon: Sparkle },
-  { key: 'academic', label: t('academic'), icon: BookOpen },
-  { key: 'summary', label: t('summary'), icon: FileCheck },
-  { key: 'grammar', label: t('grammar'), icon: CheckCircle },
+  { key: 'sci_polish', label: 'SCI地学润色', icon: Globe },
+  { key: 'geochemistry', label: '油气地化解读', icon: FlaskConical },
+  { key: 'cyclostratigraphy', label: '旋回地层分析', icon: Activity },
+  { key: 'petroleum_geology', label: '成藏术语核查', icon: Layers },
+  { key: 'thesis_review', label: '硕博论文批改', icon: GraduationCap },
 ]
 
 const getCustomModels = (key: string, oldKey: string): string[] => {
@@ -500,6 +510,20 @@ async function scrollToBottom() {
   }
 }
 
+async function getWordSelectedTextSafe(): Promise<string> {
+  if (typeof Word === 'undefined') return ''
+  try {
+    return await Word.run(async ctx => {
+      const range = ctx.document.getSelection()
+      range.load('text')
+      await ctx.sync()
+      return range.text || ''
+    })
+  } catch {
+    return ''
+  }
+}
+
 async function sendMessage() {
   if (!userInput.value.trim() || loading.value) return
   if (!checkApiKey()) return
@@ -511,12 +535,7 @@ async function sendMessage() {
   // Get selected text from Word
   let selectedText = ''
   if (useSelectedText.value) {
-    selectedText = await Word.run(async ctx => {
-      const range = ctx.document.getSelection()
-      range.load('text')
-      await ctx.sync()
-      return range.text
-    })
+    selectedText = await getWordSelectedTextSafe()
   }
 
   // Add user message
@@ -549,20 +568,17 @@ async function applyQuickAction(actionKey: keyof typeof buildInPrompt) {
   if (!checkApiKey()) return
 
   // Get selected text
-  const selectedText = await Word.run(async ctx => {
-    const range = ctx.document.getSelection()
-    range.load('text')
-    await ctx.sync()
-    return range.text
-  })
+  const selectedText = await getWordSelectedTextSafe()
 
-  if (!selectedText) {
+  if (!selectedText.trim()) {
     messageUtil.error(t('selectTextPrompt'))
     return
   }
 
   const builtInPrompts = getBuiltInPrompt()
   const action = builtInPrompts[actionKey]
+  if (!action) return
+
   const settings = settingForm.value
   const { replyLanguage: lang } = settings
 
@@ -619,8 +635,9 @@ async function processChat(userMessage: HumanMessage, systemMessage?: string) {
 
   const isAgentMode = mode.value === 'agent'
 
+  // 修复优先级：显式传入的快捷动作 systemMessage > 下拉选中的 customSystemPrompt > 默认提示词
   const finalSystemMessage =
-    customSystemPrompt.value || systemMessage || (isAgentMode ? agentPrompt(lang) : standardPrompt(lang))
+    systemMessage || customSystemPrompt.value || (isAgentMode ? agentPrompt(lang) : standardPrompt(lang))
 
   const defaultSystemMessage = new SystemMessage(finalSystemMessage)
 
@@ -912,13 +929,41 @@ async function handleSelectThread(newThreadId: string) {
   await loadThreadHistory(newThreadId)
 }
 
+async function handleUrlModeTrigger() {
+  const urlParams = new URLSearchParams(window.location.search)
+  const urlMode = urlParams.get('mode') as keyof typeof buildInPrompt | null
+  if (!urlMode) return
+
+  const builtInPrompts = getBuiltInPrompt()
+  if (!(urlMode in builtInPrompts)) return
+
+  // 清除 URL 参数，避免后续手动刷新重复触发
+  window.history.replaceState({}, '', window.location.pathname + window.location.hash)
+
+  // 同步选中下拉框对应地学角色
+  if (savedPrompts.value.some(p => p.id === urlMode)) {
+    selectedPromptId.value = urlMode
+    loadSelectedPrompt()
+  }
+
+  // 若用户在 Word 中已选中文本，直接自动执行该地学指令
+  const selectedText = await getWordSelectedTextSafe()
+  if (selectedText.trim()) {
+    userInput.value = ''
+    adjustTextareaHeight()
+    await applyQuickAction(urlMode)
+  } else {
+    messageUtil.info('已切换至地学专属模式：请在 Word 中选中段落或直接输入问题后发送')
+  }
+}
+
 onBeforeMount(async () => {
   addWatch()
   initData()
   loadSavedPrompts()
 
   if (threadId.value) {
-    loading.value = true // 可选：显示加载状态
+    loading.value = true
     try {
       await loadThreadHistory(threadId.value)
     } catch (e) {
@@ -927,5 +972,7 @@ onBeforeMount(async () => {
       loading.value = false
     }
   }
+
+  await handleUrlModeTrigger()
 })
 </script>
