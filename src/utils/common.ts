@@ -1,56 +1,54 @@
-import { availableAPIs, languageMap } from './constant'
+import type { Ref } from 'vue'
 
-export interface Auth {
-  type: supportedPlatforms
-  apiKey?: string
-  azureAPIKey?: string
-  geminiAPIKey?: string
-  groqAPIKey?: string
-}
+import { logDiagnostic } from '@/utils/diagnostics'
+import { WordFormatter } from '@/utils/wordFormatter'
 
-export function checkAuth(auth: Auth): boolean {
-  if (!auth) return false
-
-  switch (auth.type) {
-    case 'official':
-      return !!auth.apiKey
-    case 'azure':
-      return !!auth.azureAPIKey
-    case 'gemini':
-      return !!auth.geminiAPIKey
-    case 'groq':
-      return !!auth.groqAPIKey
-    case 'ollama':
-      return true
-    default:
-      return false
+export function insertResult(result: string, insertType: Ref<insertTypes>): void {
+  const cleanResult = WordFormatter.stripMarkdown(result)
+  const paragraph = cleanResult
+    .replace(/(\r\n|\n|\r)/g, '\n')
+    .replace(/\n+/g, '\n')
+    .split('\n')
+  switch (insertType.value) {
+    case 'replace':
+      Word.run(async context => {
+        const range = context.document.getSelection()
+        range.insertText(paragraph[0] ?? '', 'Replace')
+        for (const text of paragraph.slice(1).reverse()) {
+          range.insertParagraph(text, 'After')
+        }
+        await context.sync()
+      }).catch(error => logDiagnostic('error', '[Word] Plain text insertion failed', { error }))
+      break
+    case 'append':
+      Word.run(async context => {
+        const range = context.document.getSelection()
+        range.insertText(paragraph[0] ?? '', 'End')
+        for (const text of paragraph.slice(1).reverse()) {
+          range.insertParagraph(text, 'After')
+        }
+        await context.sync()
+      }).catch(error => logDiagnostic('error', '[Word] Plain text insertion failed', { error }))
+      break
+    case 'newLine':
+      Word.run(async context => {
+        const range = context.document.getSelection()
+        for (const text of paragraph.slice().reverse()) {
+          range.insertParagraph(text, 'After')
+        }
+        await context.sync()
+      }).catch(error => logDiagnostic('error', '[Word] Plain text insertion failed', { error }))
+      break
+    case 'NoAction':
+      break
   }
 }
 
-export function forceNumber(val: unknown): number {
-  return Number(val) || 0
+export async function insertFormattedResult(result: string, insertType: Ref<insertTypes>): Promise<void> {
+  try {
+    await WordFormatter.insertFormattedResult(result, insertType)
+  } catch (error) {
+    logDiagnostic('warn', '[Word] Formatted insertion failed, falling back to plain text', { error })
+    insertResult(result, insertType)
+  }
 }
-
-export function getOptionList(map: Record<string, string>, from: 'key' | 'value' = 'key') {
-  return from === 'key'
-    ? Object.entries(map).map(([key, value]) => ({
-        label: key,
-        value,
-      }))
-    : Object.values(map).map(key => ({
-        label: key,
-        value: key,
-      }))
-}
-
-export const optionLists = {
-  localLanguageList: [
-    { label: 'English', value: 'en' },
-    { label: '简体中文', value: 'zh-cn' },
-  ],
-  apiList: getOptionList(availableAPIs),
-  replyLanguageList: getOptionList(languageMap, 'value'),
-}
-
-export const getLabel = (key: string) => `${key}Label`
-export const getPlaceholder = (key: string) => `${key}Placeholder`
