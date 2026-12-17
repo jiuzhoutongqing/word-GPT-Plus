@@ -50,27 +50,62 @@
         </div>
       </div>
 
-      <!-- Quick Actions Bar -->
-      <div class="flex w-full items-center justify-center gap-2 overflow-hidden rounded-md">
-        <CustomButton
-          v-for="action in quickActions"
-          :key="action.key"
-          :title="action.label"
-          text=""
-          :icon="action.icon"
-          type="secondary"
-          :icon-size="16"
-          class="shrink-0! bg-surface! p-1.5!"
-          :disabled="loading"
-          @click="applyQuickAction(action.key)"
-        />
+      <!-- 划词实时感知提示条（模拟 WPS 划词工具栏体验） -->
+      <div
+        class="flex items-center justify-between gap-2 rounded-md border border-border-secondary bg-surface px-2 py-1 text-xs"
+      >
+        <span v-if="selectedCharCount > 0" class="truncate font-medium text-accent">
+          已划选 {{ selectedCharCount }} 字：“{{ selectedPreview }}”
+        </span>
+        <span v-else class="truncate text-secondary">
+          在文档中划选文字，点击下方按钮一键处理
+        </span>
+        <button
+          class="shrink-0 cursor-pointer border-none bg-transparent p-0 text-xs text-secondary hover:text-accent"
+          title="切换展开/收起地学快捷栏"
+          @click="showQuickPanel = !showQuickPanel"
+        >
+          {{ showQuickPanel ? '收起' : '展开' }}
+        </button>
+      </div>
+
+      <!-- WPS 同款中文功能区 + 地学专库快捷按钮 -->
+      <div v-show="showQuickPanel" class="flex flex-col gap-1 rounded-md bg-surface p-1.5 shadow-xs">
+        <div class="flex flex-wrap gap-1">
+          <button
+            v-for="action in commonQuickActions"
+            :key="action.key"
+            :title="action.tip"
+            :disabled="loading"
+            class="cursor-pointer rounded border border-border-secondary bg-bg-secondary px-2 py-0.5 text-xs text-main hover:border-accent hover:text-accent disabled:cursor-not-allowed disabled:opacity-50"
+            @click="applyQuickAction(action.key)"
+          >
+            {{ action.label }}
+          </button>
+        </div>
+        <div class="flex flex-wrap items-center gap-1 border-t border-border-secondary pt-1">
+          <button
+            v-for="action in geoQuickActions"
+            :key="action.key"
+            :title="action.tip"
+            :disabled="loading"
+            class="cursor-pointer rounded border border-accent/25 bg-accent/5 px-2 py-0.5 text-xs font-medium text-accent hover:bg-accent/15 disabled:cursor-not-allowed disabled:opacity-50"
+            @click="applyQuickAction(action.key)"
+          >
+            {{ action.label }}
+          </button>
+        </div>
+      </div>
+
+      <!-- 完整模板下拉框 -->
+      <div class="flex w-full items-center gap-2 overflow-hidden rounded-md">
         <SingleSelect
           v-model="selectedPromptId"
           :key-list="savedPrompts.map(prompt => prompt.id)"
           :placeholder="t('selectPrompt')"
           title=""
           :fronticon="false"
-          class="max-w-xs! flex-1! bg-surface! text-xs!"
+          class="w-full! flex-1! bg-surface! text-xs!"
           @change="loadSelectedPrompt"
         >
           <template #item="{ item }">
@@ -90,10 +125,10 @@
         >
           <Sparkles :size="32" />
           <p class="font-semibold text-main">
-            {{ $t('emptyTitle') }}
+            Geology 科研与教学工作台
           </p>
           <p class="text-xs font-semibold text-secondary">
-            {{ $t('emptySubtitle') }}
+            在文档中选中段落，使用上方按钮、右键菜单或直接提问
           </p>
         </div>
 
@@ -244,15 +279,10 @@
 import type { Message } from '@langchain/core/messages'
 import { AIMessage, HumanMessage, SystemMessage } from '@langchain/core/messages'
 import {
-  Activity,
   BotMessageSquare,
   Copy,
   FileText,
-  FlaskConical,
-  Globe,
-  GraduationCap,
   History,
-  Layers,
   MessageSquare,
   Plus,
   Send,
@@ -262,8 +292,7 @@ import {
 } from '@lucide/vue'
 import { useStorage } from '@vueuse/core'
 import { v4 as uuidv4 } from 'uuid'
-import type { Component } from 'vue'
-import { computed, nextTick, onBeforeMount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeMount, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 
@@ -283,6 +312,7 @@ import { localStorageKey } from '@/utils/enum'
 import { message as messageUtil } from '@/utils/message'
 import useSettingForm from '@/utils/settingForm'
 import { settingPreset } from '@/utils/settingPreset'
+import { WordFormatter } from '@/utils/wordFormatter'
 
 const router = useRouter()
 const { t } = useI18n()
@@ -312,7 +342,6 @@ function loadSavedPrompts() {
     }
   }
 
-  // 自动合并地学教研预设提示词（仅补充缺失项，不覆盖用户后续自行修改的内容）
   const existingIds = new Set(parsed.map(p => p.id))
   const missingGeoPrompts = defaultGeoSavedPrompts.filter(p => !existingIds.has(p.id))
   const merged = [...missingGeoPrompts, ...parsed]
@@ -354,6 +383,12 @@ const showCheckpoints = ref(false)
 const saver = new IndexedDBSaver()
 const currentCheckpointId = ref<string>('')
 
+// 划词实时感知状态
+const showQuickPanel = ref(true)
+const selectedCharCount = ref(0)
+const selectedPreview = ref('')
+let selectionTimer: ReturnType<typeof setTimeout> | null = null
+
 // Settings
 const useWordFormatting = useStorage(localStorageKey.useWordFormatting, true)
 const useSelectedText = useStorage(localStorageKey.useSelectedText, true)
@@ -365,17 +400,31 @@ const displayHistory = computed(() => {
   return history.value.filter(msg => !(msg instanceof SystemMessage))
 })
 
-// Quick actions (地学教研高频快捷按钮)
-const quickActions: {
+interface QuickBtn {
   key: keyof typeof buildInPrompt
   label: string
-  icon: Component
-}[] = [
-  { key: 'sci_polish', label: 'SCI地学润色', icon: Globe },
-  { key: 'geochemistry', label: '油气地化解读', icon: FlaskConical },
-  { key: 'cyclostratigraphy', label: '旋回地层分析', icon: Activity },
-  { key: 'petroleum_geology', label: '成藏术语核查', icon: Layers },
-  { key: 'thesis_review', label: '硕博论文批改', icon: GraduationCap },
+  tip: string
+}
+
+const commonQuickActions: QuickBtn[] = [
+  { key: 'translate', label: '翻译', tip: '中英学术双语互译' },
+  { key: 'polish', label: '润色', tip: '优化语言流畅度与专业度' },
+  { key: 'continue_write', label: '续写', tip: '顺承当前语境继续往下写' },
+  { key: 'expand', label: '扩写', tip: '补充论证细节与机理阐述' },
+  { key: 'shorten', label: '缩写', tip: '浓缩提炼，保留核心结论' },
+  { key: 'rewrite', label: '重写', tip: '重构句式表达与降重' },
+  { key: 'proofread', label: '纠错', tip: '检查错别字、语法与单位上下标' },
+  { key: 'to_table', label: '转表格', tip: '提取内容并转为Word真实表格' },
+  { key: 'explain', label: '解释', tip: '解释选中概念或参数原理' },
+  { key: 'summary', label: '总结', tip: '提炼核心观点与要点' },
+]
+
+const geoQuickActions: QuickBtn[] = [
+  { key: 'sci_polish', label: 'SCI润色', tip: '按AAPG/EPSL地学顶刊标准翻译润色' },
+  { key: 'geochemistry', label: '油气地化', tip: '核查TOC/Rock-Eval/Ro/生标/同位素' },
+  { key: 'cyclostratigraphy', label: '旋回地层', tip: '校验MTM/eCOCO/米兰科维奇周期/ATS' },
+  { key: 'petroleum_geology', label: '成藏核查', tip: '审核生储盖、圈闭与成藏术语逻辑' },
+  { key: 'thesis_review', label: '论文批改', tip: '以博导视角生成学生论文修改意见' },
 ]
 
 const getCustomModels = (key: string, oldKey: string): string[] => {
@@ -421,7 +470,7 @@ const currentModelOptions = computed(() => {
       return []
   }
 
-  // 只要用户添加了自定义模型，就只显示用户自己添加的模型
+  // 仅显示用户添加的模型（constant.ts 预设已清空）
   return customModels.length > 0 ? customModels : presetOptions
 })
 
@@ -479,7 +528,6 @@ watch(
 )
 
 function settings() {
-  // FIXME: 使用路由方式会改变当前的threadID,进而重置页面
   return router.push('/settings')
 }
 
@@ -535,6 +583,19 @@ async function getWordSelectedTextSafe(): Promise<string> {
   }
 }
 
+async function refreshSelectionStatus() {
+  const text = (await getWordSelectedTextSafe()).trim()
+  selectedCharCount.value = text.length
+  selectedPreview.value = text.length > 18 ? `${text.slice(0, 18)}...` : text
+}
+
+function handleDocumentSelectionChanged() {
+  if (selectionTimer) clearTimeout(selectionTimer)
+  selectionTimer = setTimeout(() => {
+    refreshSelectionStatus().catch(() => {})
+  }, 220)
+}
+
 async function sendMessage() {
   if (!userInput.value.trim() || loading.value) return
   if (!checkApiKey()) return
@@ -543,13 +604,11 @@ async function sendMessage() {
   userInput.value = ''
   adjustTextareaHeight()
 
-  // Get selected text from Word
   let selectedText = ''
   if (useSelectedText.value) {
     selectedText = await getWordSelectedTextSafe()
   }
 
-  // Add user message
   const fullMessage = new HumanMessage(
     selectedText ? `${userMessage}\n\n[Selected text: "${selectedText}"]` : userMessage,
   )
@@ -578,7 +637,6 @@ async function sendMessage() {
 async function applyQuickAction(actionKey: keyof typeof buildInPrompt) {
   if (!checkApiKey()) return
 
-  // Get selected text
   const selectedText = await getWordSelectedTextSafe()
 
   if (!selectedText.trim()) {
@@ -609,7 +667,6 @@ async function applyQuickAction(actionKey: keyof typeof buildInPrompt) {
     } else {
       logDiagnostic('error', '[Chat] Failed to process action', { error, threadId: threadId.value })
       messageUtil.error(t('failedToProcessAction'))
-      // Remove failed message
       history.value.pop()
     }
   } finally {
@@ -646,18 +703,14 @@ async function processChat(userMessage: HumanMessage, systemMessage?: string) {
 
   const isAgentMode = mode.value === 'agent'
 
-  // 优先级：显式传入的快捷动作 systemMessage > 下拉选中的 customSystemPrompt > 默认提示词
   const finalSystemMessage =
     systemMessage || customSystemPrompt.value || (isAgentMode ? agentPrompt(lang) : standardPrompt(lang))
 
   const defaultSystemMessage = new SystemMessage(finalSystemMessage)
 
-  // Add user message to history
   history.value.push(userMessage)
 
-  // Prepare messages for LLM (always include system message first, followed by all history)
   const finalMessages = [defaultSystemMessage, ...history.value]
-  // Build provider configuration
   const providerConfigs: Record<string, ProviderConfig> = {
     official: {
       provider: 'official',
@@ -709,7 +762,6 @@ async function processChat(userMessage: HumanMessage, systemMessage?: string) {
 
   history.value.push(new AIMessage(''))
 
-  // Use agent mode with tools if enabled
   if (isAgentMode) {
     const tools = getActiveTools()
 
@@ -729,14 +781,12 @@ async function processChat(userMessage: HumanMessage, systemMessage?: string) {
         scrollToBottom().catch(error => logDiagnostic('error', '[Chat] Scroll failed', { error }))
       },
       onToolCall: (toolName: string) => {
-        // Show tool call in UI
         const lastIndex = history.value.length - 1
         const currentContent = getMessageText(history.value[lastIndex])
         history.value[lastIndex] = new AIMessage(currentContent + `\n\n🔧 Calling tool: ${toolName}...`)
         scrollToBottom().catch(error => logDiagnostic('error', '[Chat] Scroll failed', { error }))
       },
       onToolResult: (toolName: string, _result: string, status?: 'success' | 'error') => {
-        // Update with tool result
         const lastIndex = history.value.length - 1
         const currentContent = getMessageText(history.value[lastIndex])
         const updatedContent = currentContent.replace(
@@ -788,7 +838,8 @@ async function insertToDocument(content: string, type: insertTypes) {
 
 async function copyToClipboard(text: string) {
   try {
-    await navigator.clipboard.writeText(text)
+    // 复制到剪贴板时同样自动清理 # 和 * 符号，保持干净
+    await navigator.clipboard.writeText(WordFormatter.stripMarkdown(text))
     messageUtil.success(t('copied'))
   } catch (error) {
     logDiagnostic('error', '[Clipboard] Copy failed', { error })
@@ -891,7 +942,6 @@ async function handleRestore(checkpointId: string) {
   currentCheckpointId.value = checkpointId
   showCheckpoints.value = false
 
-  // Fetch the history up to the selected checkpoint
   const checkpointTuple = await saver.getTuple({
     configurable: { thread_id: threadId.value, checkpoint_id: checkpointId },
   })
@@ -918,7 +968,6 @@ async function loadThreadHistory(targetThreadId: string) {
   const latestCheckpoint = checkpoints.at(-1)
   if (latestCheckpoint) {
     const messages = latestCheckpoint.checkpoint.channel_values.messages
-    // TODO: 优化过滤策略
     if (messages && Array.isArray(messages)) {
       history.value = restoreChatMessages(messages)
       currentCheckpointId.value = latestCheckpoint.config.configurable?.checkpoint_id || ''
@@ -927,7 +976,6 @@ async function loadThreadHistory(targetThreadId: string) {
       currentCheckpointId.value = ''
     }
   } else {
-    // No checkpoints found for this thread
     history.value = []
     currentCheckpointId.value = ''
   }
@@ -948,23 +996,20 @@ async function handleUrlModeTrigger() {
   const builtInPrompts = getBuiltInPrompt()
   if (!(urlMode in builtInPrompts)) return
 
-  // 清除 URL 参数，避免后续手动刷新重复触发
   window.history.replaceState({}, '', window.location.pathname + window.location.hash)
 
-  // 同步选中下拉框对应地学角色
   if (savedPrompts.value.some(p => p.id === urlMode)) {
     selectedPromptId.value = urlMode
     loadSelectedPrompt()
   }
 
-  // 若用户在 Word 中已选中文本，直接自动执行该地学指令
   const selectedText = await getWordSelectedTextSafe()
   if (selectedText.trim()) {
     userInput.value = ''
     adjustTextareaHeight()
     await applyQuickAction(urlMode)
   } else {
-    messageUtil.info('已切换至地学专属模式：请在 Word 中选中段落或直接输入问题后发送')
+    messageUtil.info('已切换至对应模式：请在 Word 中选中段落或直接输入问题')
   }
 }
 
@@ -984,6 +1029,32 @@ onBeforeMount(async () => {
     }
   }
 
+  // 注册 Word 文档划词实时监听
+  try {
+    if (typeof Office !== 'undefined' && Office.context?.document?.addHandlerAsync) {
+      Office.context.document.addHandlerAsync(
+        Office.EventType.DocumentSelectionChanged,
+        handleDocumentSelectionChanged,
+      )
+    }
+  } catch {
+    // 非 Word 环境忽略
+  }
+
+  await refreshSelectionStatus()
   await handleUrlModeTrigger()
+})
+
+onBeforeUnmount(() => {
+  if (selectionTimer) clearTimeout(selectionTimer)
+  try {
+    if (typeof Office !== 'undefined' && Office.context?.document?.removeHandlerAsync) {
+      Office.context.document.removeHandlerAsync(Office.EventType.DocumentSelectionChanged, {
+        handler: handleDocumentSelectionChanged,
+      })
+    }
+  } catch {
+    // ignore
+  }
 })
 </script>
