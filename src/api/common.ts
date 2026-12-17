@@ -4,7 +4,8 @@ import { logDiagnostic } from '@/utils/diagnostics'
 import { WordFormatter } from '@/utils/wordFormatter'
 
 export function insertResult(result: string, insertType: Ref<insertTypes>): void {
-  const paragraph = result
+  const cleanResult = WordFormatter.stripMarkdown(result)
+  const paragraph = cleanResult
     .replace(/(\r\n|\n|\r)/g, '\n')
     .replace(/\n+/g, '\n')
     .split('\n')
