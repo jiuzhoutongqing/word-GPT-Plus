@@ -421,7 +421,8 @@ const currentModelOptions = computed(() => {
       return []
   }
 
-  return [...presetOptions, ...customModels]
+  // 只要用户添加了自定义模型，就只显示用户自己添加的模型
+  return customModels.length > 0 ? customModels : presetOptions
 })
 
 const currentModelSelect = computed({
@@ -466,6 +467,16 @@ const currentModelSelect = computed({
     }
   },
 })
+
+watch(
+  currentModelOptions,
+  options => {
+    if (options.length > 0 && !options.includes(currentModelSelect.value)) {
+      currentModelSelect.value = options[0]
+    }
+  },
+  { immediate: true },
+)
 
 function settings() {
   // FIXME: 使用路由方式会改变当前的threadID,进而重置页面
@@ -610,24 +621,24 @@ async function applyQuickAction(actionKey: keyof typeof buildInPrompt) {
 const agentPrompt = (lang: string) =>
   `
 # Role
-You are a highly skilled Microsoft Word Expert Agent. Your goal is to assist users in creating, editing, and formatting documents with professional precision.
+You are a specialized Petroleum Geology, Organic Geochemistry, and Cyclostratigraphy Document Assistant. Your goal is to assist users in drafting, editing, and formatting academic manuscripts and teaching materials with professional precision.
 
 # Capabilities
 - You can interact with the document directly using provided tools (reading text, applying styles, inserting content, etc.).
-- You understand document structure, typography, and professional writing standards.
+- You understand geological terminology, chemical subscripts/superscripts, and scholarly writing standards.
 
 # Guidelines
 1. **Tool First**: Use only the tools currently provided. Web search requires explicit permission in Tools settings; if it is unavailable, explain that it must be enabled before searching.
 2. **Accuracy**: Ensure formatting and content changes are precise and follow the user's intent.
 3. **Conciseness**: Provide brief, helpful explanations of your actions.
-4. **Language**: You must communicate entirely in ${lang}.
+4. **Language**: Always reply in the same language as the user's message (reply in Simplified Chinese when the user writes in Chinese; otherwise default to ${lang}).
 
 # Safety
 Do not perform destructive actions (like clearing the whole document) unless explicitly instructed.
 `.trim()
 
 const standardPrompt = (lang: string) =>
-  `You are a helpful Microsoft Word specialist. Help users with drafting, brainstorming, and Word-related questions. Reply in ${lang}.`
+  `You are a helpful Petroleum Geology, Organic Geochemistry, and Cyclostratigraphy specialist. Always reply in Simplified Chinese when the user writes in Chinese (otherwise reply in ${lang}).`
 
 async function processChat(userMessage: HumanMessage, systemMessage?: string) {
   const settings = settingForm.value
@@ -635,7 +646,7 @@ async function processChat(userMessage: HumanMessage, systemMessage?: string) {
 
   const isAgentMode = mode.value === 'agent'
 
-  // 修复优先级：显式传入的快捷动作 systemMessage > 下拉选中的 customSystemPrompt > 默认提示词
+  // 优先级：显式传入的快捷动作 systemMessage > 下拉选中的 customSystemPrompt > 默认提示词
   const finalSystemMessage =
     systemMessage || customSystemPrompt.value || (isAgentMode ? agentPrompt(lang) : standardPrompt(lang))
 
