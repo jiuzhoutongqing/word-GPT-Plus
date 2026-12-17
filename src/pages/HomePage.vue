@@ -50,7 +50,7 @@
         </div>
       </div>
 
-      <!-- 划词实时感知提示条（模拟 WPS 划词工具栏体验） -->
+      <!-- 划词实时感知提示条 -->
       <div
         class="flex items-center justify-between gap-2 rounded-md border border-border-secondary bg-surface px-2 py-1 text-xs"
       >
@@ -142,10 +142,15 @@
             class="flex min-w-0 flex-1 flex-col gap-1 group-[.assistant]:items-start group-[.assistant]:text-left group-[.user]:items-end group-[.user]:text-left"
           >
             <div
-              class="group max-w-[95%] rounded-md border border-border-secondary p-1 text-sm leading-[1.4] wrap-break-word whitespace-pre-wrap text-main/90 shadow-sm group-[.assistant]:bg-bg-tertiary group-[.assistant]:text-left group-[.user]:bg-accent/10"
+              class="group max-w-[95%] rounded-md border border-border-secondary p-1.5 text-sm leading-[1.45] wrap-break-word text-main/90 shadow-sm group-[.assistant]:bg-bg-tertiary group-[.assistant]:text-left group-[.user]:bg-accent/10 group-[.user]:whitespace-pre-wrap"
             >
               <template v-for="(segment, idx) in renderSegments(msg)" :key="idx">
-                <span v-if="segment.type === 'text'">{{ segment.text.trim() }}</span>
+                <div
+                  v-if="segment.type === 'text' && msg instanceof AIMessage"
+                  class="geo-chat-md"
+                  v-html="WordFormatter.toDisplayHtml(segment.text)"
+                />
+                <span v-else-if="segment.type === 'text'">{{ segment.text.trim() }}</span>
                 <details v-else class="mb-1 rounded-sm border border-border-secondary bg-bg-secondary">
                   <summary class="cursor-pointer list-none p-1 text-sm font-semibold text-secondary">
                     Thought process
@@ -156,7 +161,7 @@
                 </details>
               </template>
             </div>
-            <div v-if="msg instanceof AIMessage" class="flex gap-1">
+            <div v-if="msg instanceof AIMessage" class="flex flex-wrap gap-1">
               <CustomButton
                 :title="t('replaceSelectedText')"
                 text=""
@@ -164,6 +169,7 @@
                 type="secondary"
                 class="bg-surface! p-1.5! text-secondary!"
                 :icon-size="12"
+                :disabled="loading"
                 @click="insertToDocument(cleanMessageText(msg), 'replace')"
               />
               <CustomButton
@@ -173,6 +179,7 @@
                 type="secondary"
                 class="bg-surface! p-1.5! text-secondary!"
                 :icon-size="12"
+                :disabled="loading"
                 @click="insertToDocument(cleanMessageText(msg), 'append')"
               />
               <CustomButton
@@ -183,6 +190,26 @@
                 class="bg-surface! p-1.5! text-secondary!"
                 :icon-size="12"
                 @click="copyToClipboard(cleanMessageText(msg))"
+              />
+              <CustomButton
+                title="再次生成"
+                text=""
+                :icon="RotateCcw"
+                type="secondary"
+                class="bg-surface! p-1.5! text-secondary!"
+                :icon-size="12"
+                :disabled="loading"
+                @click="regenerateMessage(msg)"
+              />
+              <CustomButton
+                title="删除此条对话"
+                text=""
+                :icon="Trash2"
+                type="secondary"
+                class="bg-surface! p-1.5! text-secondary! hover:text-danger!"
+                :icon-size="12"
+                :disabled="loading"
+                @click="deleteMessage(msg)"
               />
             </div>
           </div>
@@ -285,10 +312,12 @@ import {
   History,
   MessageSquare,
   Plus,
+  RotateCcw,
   Send,
   Settings,
   Sparkles,
   Square,
+  Trash2,
 } from '@lucide/vue'
 import { useStorage } from '@vueuse/core'
 import { v4 as uuidv4 } from 'uuid'
@@ -329,6 +358,9 @@ interface SavedPrompt {
 const savedPrompts = ref<SavedPrompt[]>([])
 const selectedPromptId = ref<string>('')
 const customSystemPrompt = ref<string>('')
+
+// 记录每条提问使用的 systemPrompt，便于点击“再次生成”时保持原专业角色
+const promptSystemMap = new WeakMap<Message, string>()
 
 function loadSavedPrompts() {
   const stored = localStorage.getItem('savedPrompts')
@@ -470,7 +502,6 @@ const currentModelOptions = computed(() => {
       return []
   }
 
-  // 仅显示用户添加的模型（constant.ts 预设已清空）
   return customModels.length > 0 ? customModels : presetOptions
 })
 
@@ -675,6 +706,75 @@ async function applyQuickAction(actionKey: keyof typeof buildInPrompt) {
   }
 }
 
+// 删除此条问答对
+function deleteMessage(aiMsg: Message) {
+  if (loading.value) return
+  const aiIdx = history.value.indexOf(aiMsg)
+  if (aiIdx === -1) return
+
+  if (aiIdx > 0 && history.value[aiIdx - 1] instanceof HumanMessage) {
+    history.value.splice(aiIdx - 1, 2)
+  } else {
+    history.value.splice(aiIdx, 1)
+  }
+
+  if (mode.value === 'agent') {
+    threadId.value = uuidv4()
+    currentCheckpointId.value = ''
+  }
+}
+
+// 再次生成此条回复
+async function regenerateMessage(aiMsg: Message) {
+  if (loading.value) return
+  if (!checkApiKey()) return
+
+  const aiIdx = history.value.indexOf(aiMsg)
+  if (aiIdx === -1) return
+
+  let humanIdx = -1
+  for (let i = aiIdx - 1; i >= 0; i--) {
+    if (history.value[i] instanceof HumanMessage) {
+      humanIdx = i
+      break
+    }
+  }
+
+  if (humanIdx === -1) {
+    messageUtil.error('未找到对应的提问内容，无法重新生成')
+    return
+  }
+
+  const targetHuman = history.value[humanIdx] as HumanMessage
+  const savedSys = promptSystemMap.get(targetHuman)
+
+  // 回退到此轮对话前并重新发送
+  history.value = history.value.slice(0, humanIdx)
+  if (mode.value === 'agent') {
+    threadId.value = uuidv4()
+    currentCheckpointId.value = ''
+  }
+
+  await scrollToBottom()
+
+  loading.value = true
+  abortController.value = new AbortController()
+
+  try {
+    await processChat(targetHuman, savedSys)
+  } catch (error) {
+    if (error instanceof Error && error.name === 'AbortError') {
+      messageUtil.info(t('generationStop'))
+    } else {
+      logDiagnostic('error', '[Chat] Failed to regenerate message', { error, threadId: threadId.value })
+      messageUtil.error(t('failedToResponse'))
+    }
+  } finally {
+    loading.value = false
+    abortController.value = null
+  }
+}
+
 const agentPrompt = (lang: string) =>
   `
 # Role
@@ -687,7 +787,7 @@ You are a specialized Petroleum Geology, Organic Geochemistry, and Cyclostratigr
 # Guidelines
 1. **Tool First**: Use only the tools currently provided. Web search requires explicit permission in Tools settings; if it is unavailable, explain that it must be enabled before searching.
 2. **Accuracy**: Ensure formatting and content changes are precise and follow the user's intent.
-3. **Conciseness**: Provide brief, helpful explanations of your actions.
+3. **Structure**: When using headings, always start from # (Level 1), then ## (Level 2), then ### (Level 3), and avoid wrapping symbols/units in $...$ LaTeX dollar signs when plain Unicode or subscripts work.
 4. **Language**: Always reply in the same language as the user's message (reply in Simplified Chinese when the user writes in Chinese; otherwise default to ${lang}).
 
 # Safety
@@ -695,7 +795,7 @@ Do not perform destructive actions (like clearing the whole document) unless exp
 `.trim()
 
 const standardPrompt = (lang: string) =>
-  `You are a helpful Petroleum Geology, Organic Geochemistry, and Cyclostratigraphy specialist. Always reply in Simplified Chinese when the user writes in Chinese (otherwise reply in ${lang}).`
+  `You are a helpful Petroleum Geology, Organic Geochemistry, and Cyclostratigraphy specialist. Always reply in Simplified Chinese when the user writes in Chinese (otherwise reply in ${lang}). When structuring headings, start from # (H1), then ## (H2), then ### (H3) consistently; prefer clean Unicode/HTML subscripts rather than $...$ LaTeX wrappers for geological parameters.`
 
 async function processChat(userMessage: HumanMessage, systemMessage?: string) {
   const settings = settingForm.value
@@ -706,6 +806,7 @@ async function processChat(userMessage: HumanMessage, systemMessage?: string) {
   const finalSystemMessage =
     systemMessage || customSystemPrompt.value || (isAgentMode ? agentPrompt(lang) : standardPrompt(lang))
 
+  promptSystemMap.set(userMessage, finalSystemMessage)
   const defaultSystemMessage = new SystemMessage(finalSystemMessage)
 
   history.value.push(userMessage)
@@ -838,7 +939,6 @@ async function insertToDocument(content: string, type: insertTypes) {
 
 async function copyToClipboard(text: string) {
   try {
-    // 复制到剪贴板时同样自动清理 # 和 * 符号，保持干净
     await navigator.clipboard.writeText(WordFormatter.stripMarkdown(text))
     messageUtil.success(t('copied'))
   } catch (error) {
@@ -1029,7 +1129,6 @@ onBeforeMount(async () => {
     }
   }
 
-  // 注册 Word 文档划词实时监听
   try {
     if (typeof Office !== 'undefined' && Office.context?.document?.addHandlerAsync) {
       Office.context.document.addHandlerAsync(
@@ -1058,3 +1157,53 @@ onBeforeUnmount(() => {
   }
 })
 </script>
+
+<style scoped>
+.geo-chat-md :deep(h1) {
+  font-size: 1.08rem;
+  font-weight: 700;
+  margin: 8px 0 4px;
+}
+
+.geo-chat-md :deep(h2) {
+  font-size: 0.98rem;
+  font-weight: 700;
+  margin: 7px 0 3px;
+}
+
+.geo-chat-md :deep(h3),
+.geo-chat-md :deep(h4),
+.geo-chat-md :deep(h5),
+.geo-chat-md :deep(h6) {
+  font-size: 0.9rem;
+  font-weight: 600;
+  margin: 5px 0 2px;
+}
+
+.geo-chat-md :deep(ul),
+.geo-chat-md :deep(ol) {
+  padding-left: 18px;
+  margin: 4px 0;
+}
+
+.geo-chat-md :deep(ul) {
+  list-style-type: disc;
+}
+
+.geo-chat-md :deep(ol) {
+  list-style-type: decimal;
+}
+
+.geo-chat-md :deep(table) {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.78rem;
+  margin: 6px 0;
+}
+
+.geo-chat-md :deep(th),
+.geo-chat-md :deep(td) {
+  border: 1px solid #cbd5e1;
+  padding: 4px 6px;
+}
+</style>
