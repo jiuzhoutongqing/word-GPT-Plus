@@ -54,59 +54,15 @@ export const availableAPIs: IStringKeyMap = {
 }
 
 // official API 可用的模型
-export const availableModels: string[] = [
-  'gpt-5.2',
-  'gpt-5.1',
-  'gpt-5.1-mini',
-  'gpt-5',
-  'gpt-5-mini',
-  'gpt-5-nano',
-  'gpt-4.1',
-  'gpt-4.1-mini',
-  'gpt-4.1-nano',
-  'gpt-4o',
-  'o1',
-  'o3',
-]
+export const availableModels: string[] = []
 
 // Gemini API 可用的模型
-export const availableModelsForGemini: string[] = [
-  'gemini-3-pro-preview',
-  'gemini-3-flash-preview',
-  'gemini-2.5-pro',
-  'gemini-2.5-flash',
-  'gemini-2.5-flash-lite',
-  'gemini-2.0-flash',
-  'gemini-2.0-flash-lite',
-  'aqa',
-]
+export const availableModelsForGemini: string[] = []
 
 // Ollama API 可用的模型
-export const availableModelsForOllama: string[] = [
-  'qwen3:latest',
-  'llama4:latest',
-  'deepseek-r1:latest',
-  'gpt-oss:latest',
-  'kimi-k2:1t-cloud',
-  'gemini-3-flash-preview:latest',
-  'ministral-3:latest',
-]
+export const availableModelsForOllama: string[] = []
 
-export const availableModelsForGroq: string[] = [
-  'llama-3.1-8b-instant',
-  'llama-3.3-70b-versatile',
-  'meta-llama/llama-guard-4-12b',
-  'openai/gpt-oss-120b',
-  'openai/gpt-oss-20b',
-  'whisper-large-v3',
-  'whisper-large-v3-turbo',
-  'meta-llama/llama-4-maverick-17b-128e-instruct',
-  'meta-llama/llama-4-scout-17b-16e-instruct',
-  'meta-llama/llama-prompt-guard-2-22m',
-  'meta-llama/llama-prompt-guard-2-86m',
-  'moonshotai/kimi-k2-instruct-0905',
-  'qwen/qwen3-32b',
-]
+export const availableModelsForGroq: string[] = []
 
 export const buildInPrompt = {
   translate: {
