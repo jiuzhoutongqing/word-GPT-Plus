@@ -17,7 +17,7 @@
       <div class="flex justify-between rounded-sm p-1">
         <div class="flex flex-1 items-center gap-2 text-accent">
           <Sparkles :size="18" />
-          <span class="text-sm font-semibold text-main" title="Geology v2.4">Geology</span>
+          <span class="text-sm font-semibold text-main" title="Geology v2.5">Geology</span>
         </div>
         <div class="flex items-center gap-1 rounded-md border border-accent/10">
           <CustomButton
@@ -163,7 +163,7 @@
                   />
                   <span v-else-if="segment.type === 'text'">{{ segment.text.trim() }}</span>
 
-                  <!-- 双层思考结构 + 简体中文自动翻译（v2.4 复用 LangChain 客户端） -->
+                  <!-- 双层思考结构 + 简体中文自动翻译（v2.5 独立超时与零重试） -->
                   <details
                     v-else
                     class="thought-outer group/outer mb-2 w-full"
@@ -625,7 +625,7 @@ function getDisplayedThoughtText(index: number, rawThought: string): string {
   return rawThought
 }
 
-// 直接复用主对话的 LangChain 客户端翻译英文思考摘要（彻底避开原生 fetch 的 CORS / Failed to fetch）
+// 每个模型独立 AbortController + maxRetries: 0，避免前一个超时拖垮后一个并透出全部真实错误
 async function translateThoughtToChinese(index: number, rawThought: string) {
   if (translatingThoughtByIndex.value[index] || translatedThoughtsByIndex.value[index]) return
   const cleaned = rawThought.replace(/\n*\|\>\n*/g, '\n\n').trim()
@@ -638,9 +638,7 @@ async function translateThoughtToChinese(index: number, rawThought: string) {
   translatingThoughtByIndex.value[index] = true
   delete thoughtTranslateErrorByIndex.value[index]
 
-  let lastErrMsg = ''
-  const controller = new AbortController()
-  const timeoutId = setTimeout(() => controller.abort(), 25000)
+  const errList: string[] = []
 
   try {
     let result = ''
@@ -654,6 +652,10 @@ async function translateThoughtToChinese(index: number, rawThought: string) {
       }
 
       for (const modelName of candidateModels) {
+        const modelController = new AbortController()
+        const timeoutMs = modelName === 'gemini-3.5-flash-lite' ? 12000 : 25000
+        const timeoutId = setTimeout(() => modelController.abort(), timeoutMs)
+
         try {
           const client = new ChatOpenAI({
             modelName,
@@ -662,10 +664,11 @@ async function translateThoughtToChinese(index: number, rawThought: string) {
               baseURL: settings.officialBasePath || 'https://api.openai.com/v1',
             },
             temperature: 0.1,
-            maxTokens: 4096,
+            maxTokens: 8192,
+            maxRetries: 0,
             streaming: false,
           })
-          const resp = await client.invoke(msgs, { signal: controller.signal })
+          const resp = await client.invoke(msgs, { signal: modelController.signal })
           const rawText = messageContentToText(resp.content)
           const sanitized = rawText
             .replace(/<(think|thought)(?:\s[^>]*)?>[\s\S]*?<\/\s*\1\s*>/gi, '')
@@ -676,9 +679,17 @@ async function translateThoughtToChinese(index: number, rawThought: string) {
             result = sanitized
             break
           }
-          lastErrMsg = `${modelName} 返回为空`
+          errList.push(`${modelName}: 返回为空`)
         } catch (err) {
-          lastErrMsg = `${modelName}: ${err instanceof Error ? err.message.slice(0, 60) : String(err)}`
+          const msg =
+            err instanceof Error && err.name === 'AbortError'
+              ? `超时(${timeoutMs / 1000}s)`
+              : err instanceof Error
+                ? err.message.slice(0, 60)
+                : String(err)
+          errList.push(`${modelName}: ${msg}`)
+        } finally {
+          clearTimeout(timeoutId)
         }
       }
     } else if (settings.api === 'gemini' && settings.geminiAPIKey) {
@@ -687,14 +698,19 @@ async function translateThoughtToChinese(index: number, rawThought: string) {
         candidateModels.push(settings.geminiModelSelect)
       }
       for (const modelName of candidateModels) {
+        const modelController = new AbortController()
+        const timeoutMs = modelName === 'gemini-3.5-flash-lite' ? 12000 : 25000
+        const timeoutId = setTimeout(() => modelController.abort(), timeoutMs)
+
         try {
           const client = new ChatGoogleGenerativeAI({
             model: modelName,
             apiKey: settings.geminiAPIKey,
             temperature: 0.1,
-            maxOutputTokens: 4096,
+            maxOutputTokens: 8192,
+            maxRetries: 0,
           })
-          const resp = await client.invoke(msgs, { signal: controller.signal })
+          const resp = await client.invoke(msgs, { signal: modelController.signal })
           const rawText = messageContentToText(resp.content)
           const sanitized = rawText
             .replace(/<(think|thought)(?:\s[^>]*)?>[\s\S]*?<\/\s*\1\s*>/gi, '')
@@ -704,13 +720,21 @@ async function translateThoughtToChinese(index: number, rawThought: string) {
             result = sanitized
             break
           }
-          lastErrMsg = `${modelName} 返回为空`
+          errList.push(`${modelName}: 返回为空`)
         } catch (err) {
-          lastErrMsg = `${modelName}: ${err instanceof Error ? err.message.slice(0, 60) : String(err)}`
+          const msg =
+            err instanceof Error && err.name === 'AbortError'
+              ? `超时(${timeoutMs / 1000}s)`
+              : err instanceof Error
+                ? err.message.slice(0, 60)
+                : String(err)
+          errList.push(`${modelName}: ${msg}`)
+        } finally {
+          clearTimeout(timeoutId)
         }
       }
     } else {
-      lastErrMsg = '当前接口暂不支持自动翻译思考过程'
+      errList.push('当前接口暂不支持自动翻译思考过程')
     }
 
     if (result) {
@@ -718,19 +742,13 @@ async function translateThoughtToChinese(index: number, rawThought: string) {
       showOriginalThoughtByIndex.value[index] = false
       delete thoughtTranslateErrorByIndex.value[index]
     } else {
-      thoughtTranslateErrorByIndex.value[index] = `中译未完成：${lastErrMsg || '无可用返回'}`
+      thoughtTranslateErrorByIndex.value[index] = `中译未完成：${errList.join(' | ') || '无可用返回'}`
     }
   } catch (error) {
-    const msg =
-      error instanceof Error && error.name === 'AbortError'
-        ? '中译超时（25s）'
-        : error instanceof Error
-          ? `中译失败：${error.message.slice(0, 60)}`
-          : '中译失败，请重试'
-    thoughtTranslateErrorByIndex.value[index] = msg
+    thoughtTranslateErrorByIndex.value[index] =
+      error instanceof Error ? `中译失败：${error.message.slice(0, 60)}` : '中译失败，请重试'
     logDiagnostic('warn', '[ThoughtTranslate] Failed to translate thought summary', { error })
   } finally {
-    clearTimeout(timeoutId)
     translatingThoughtByIndex.value[index] = false
   }
 }
