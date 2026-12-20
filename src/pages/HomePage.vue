@@ -17,7 +17,7 @@
       <div class="flex justify-between rounded-sm p-1">
         <div class="flex flex-1 items-center gap-2 text-accent">
           <Sparkles :size="18" />
-          <span class="text-sm font-semibold text-main" title="Geology v2.6">Geology</span>
+          <span class="text-sm font-semibold text-main" title="Geology v2.7">Geology</span>
         </div>
         <div class="flex items-center gap-1 rounded-md border border-accent/10">
           <CustomButton
@@ -144,13 +144,19 @@
             <div
               class="group w-full max-w-[96%] rounded-md border border-border-secondary p-2 text-sm leading-[1.5] wrap-break-word text-main/90 shadow-sm group-[.assistant]:bg-bg-tertiary group-[.assistant]:text-left group-[.user]:w-auto group-[.user]:bg-accent/10 group-[.user]:whitespace-pre-wrap"
             >
-              <!-- 等待首字时的简洁思考条 -->
+              <!-- 等待首字时的简洁思考条（显示当前 Thinking level） -->
               <div
                 v-if="isCurrentGenerating(msg, index) && !getMessageText(msg).trim()"
                 class="inline-flex max-w-full items-center gap-2 rounded-lg bg-[#f1f3f4] px-2.5 py-1 text-xs font-medium text-slate-600"
               >
                 <Loader2 :size="13" class="shrink-0 animate-spin text-accent" />
                 <span>正在思考...</span>
+                <span
+                  v-if="thoughtLevelByIndex[index]"
+                  class="rounded bg-white px-1.5 py-0.5 text-[10px] font-normal text-slate-500"
+                >
+                  {{ thoughtLevelByIndex[index] }}
+                </span>
                 <span class="text-[11px] font-normal text-slate-500">{{ thinkingSeconds.toFixed(1) }}s</span>
               </div>
 
@@ -163,7 +169,7 @@
                   />
                   <span v-else-if="segment.type === 'text'">{{ segment.text.trim() }}</span>
 
-                  <!-- 双层思考结构 + 流式自动中译（v2.6） -->
+                  <!-- 双层思考结构 + 显示当前 Thinking level + 流式自动中译 -->
                   <details
                     v-else
                     class="thought-outer group/outer mb-2 w-full"
@@ -190,6 +196,12 @@
                         </template>
                       </span>
                       <span
+                        v-if="thoughtLevelByIndex[index]"
+                        class="shrink-0 rounded bg-slate-200/70 px-1.5 py-0.5 text-[10px] font-normal text-slate-600"
+                      >
+                        {{ thoughtLevelByIndex[index] }}
+                      </span>
+                      <span
                         v-if="getThoughtBadgeSeconds(msg, index, segment)"
                         class="shrink-0 text-[11px] font-normal text-slate-400"
                       >
@@ -201,7 +213,7 @@
                       />
                     </summary>
 
-                    <!-- 展开态：左侧竖线引导 + 步骤标题(带绿勾) + 中英切换 + 圆角详情框 -->
+                    <!-- 展开态 -->
                     <div class="mt-1.5 ml-1.5 border-l border-slate-200 pl-3">
                       <details open class="group/inner">
                         <summary
@@ -272,7 +284,7 @@
                   </details>
                 </template>
 
-                <!-- 流式输出正文时的底部动态状态条（含实时字数） -->
+                <!-- 流式输出正文时的底部动态状态条 -->
                 <div
                   v-if="isCurrentGenerating(msg, index) && getReplyCharCount(msg) > 0"
                   class="mt-1 flex items-center gap-1.5 border-t border-border-secondary/60 pt-1 text-xs text-accent"
@@ -338,7 +350,7 @@
                 @click="deleteMessage(msg)"
               />
               <span class="ml-1 text-[11px] text-secondary">
-                {{ getReplyCharCount(msg) }} 字<template v-if="getReplyDuration(msg)"> · {{ getReplyDuration(msg) }}s</template>
+                {{ getReplyCharCount(msg) }} 字<template v-if="getReplyDuration(msg)"> · {{ getReplyDuration(msg) }}s</template><template v-if="thoughtLevelByIndex[index]"> · {{ thoughtLevelByIndex[index] }}</template>
               </span>
             </div>
           </div>
@@ -347,7 +359,7 @@
 
       <!-- Input Area -->
       <div class="flex flex-col gap-1 rounded-md">
-        <div class="flex items-center justify-between gap-2 overflow-hidden">
+        <div class="flex items-center justify-between gap-1 overflow-hidden">
           <div class="flex shrink-0 gap-1 rounded-sm border border-border bg-surface p-0.5">
             <button
               class="cursor-po flex h-7 w-7 items-center justify-center rounded-md border-none text-secondary hover:bg-accent/30 hover:text-white! [.active]:text-accent"
@@ -369,7 +381,7 @@
           <div class="flex min-w-0 flex-1 gap-1 overflow-hidden">
             <select
               v-model="settingForm.api"
-              class="h-7 max-w-full min-w-0 cursor-pointer rounded-md border border-border bg-surface p-1 text-xs text-secondary hover:border-accent focus:outline-none disabled:cursor-not-allowed disabled:bg-secondary"
+              class="h-7 shrink-0 cursor-pointer rounded-md border border-border bg-surface p-1 text-xs text-secondary hover:border-accent focus:outline-none disabled:cursor-not-allowed disabled:bg-secondary"
             >
               <option v-for="item in settingPreset.api.optionObj" :key="item.value" :value="item.value">
                 {{ item.label.replace('official', 'OpenAI') }}
@@ -378,10 +390,21 @@
             <select
               v-if="currentModelOptions && currentModelOptions.length > 0"
               v-model="currentModelSelect"
-              class="h-7 max-w-full min-w-0 cursor-pointer rounded-md border border-border bg-surface p-1 text-xs text-secondary hover:border-accent focus:outline-none"
+              class="h-7 max-w-full min-w-0 flex-1 cursor-pointer truncate rounded-md border border-border bg-surface p-1 text-xs text-secondary hover:border-accent focus:outline-none"
             >
               <option v-for="item in currentModelOptions" :key="item" :value="item">
                 {{ item }}
+              </option>
+            </select>
+            <!-- 新增：Thinking level 思考级别下拉选项 -->
+            <select
+              v-if="showThinkingLevelSelect"
+              v-model="thinkingLevel"
+              title="Thinking level（思考级别）"
+              class="h-7 shrink-0 cursor-pointer rounded-md border border-border bg-surface p-1 text-xs text-secondary hover:border-accent focus:outline-none"
+            >
+              <option v-for="opt in thinkingLevelOptions" :key="opt.value" :value="opt.value">
+                {{ opt.label }}
               </option>
             </select>
           </div>
@@ -496,6 +519,7 @@ const customSystemPrompt = ref<string>('')
 const promptSystemMap = new WeakMap<Message, string>()
 const replyDurationMap = new WeakMap<Message, string>()
 const thoughtDurationByIndex = ref<Record<number, string>>({})
+const thoughtLevelByIndex = ref<Record<number, string>>({})
 
 // 思考过程自动中文翻译状态
 const translatedThoughtsByIndex = ref<Record<number, string>>({})
@@ -505,6 +529,7 @@ const thoughtTranslateErrorByIndex = ref<Record<number, string>>({})
 
 function clearThoughtMeta() {
   thoughtDurationByIndex.value = {}
+  thoughtLevelByIndex.value = {}
   translatedThoughtsByIndex.value = {}
   translatingThoughtByIndex.value = {}
   showOriginalThoughtByIndex.value = {}
@@ -513,6 +538,7 @@ function clearThoughtMeta() {
 
 function clearThoughtMetaAt(idx: number) {
   delete thoughtDurationByIndex.value[idx]
+  delete thoughtLevelByIndex.value[idx]
   delete translatedThoughtsByIndex.value[idx]
   delete translatingThoughtByIndex.value[idx]
   delete showOriginalThoughtByIndex.value[idx]
@@ -561,6 +587,7 @@ function loadSelectedPrompt() {
 
 // Chat state
 const mode = useStorage(localStorageKey.chatMode, 'ask' as 'ask' | 'agent')
+const thinkingLevel = useStorage('geoThinkingLevel', 'auto')
 const history = ref<Message[]>([])
 const userInput = ref('')
 const loading = ref(false)
@@ -625,7 +652,6 @@ function getDisplayedThoughtText(index: number, rawThought: string): string {
   return rawThought
 }
 
-// 改走与主对话完全一致的 stream() 流式通道，彻底避开非流式 content-encoding 解码失败
 async function translateThoughtToChinese(index: number, rawThought: string) {
   if (translatingThoughtByIndex.value[index] || translatedThoughtsByIndex.value[index]) return
   const cleaned = rawThought.replace(/\n*\|\>\n*/g, '\n\n').trim()
@@ -897,6 +923,77 @@ const currentModelSelect = computed({
         break
     }
   },
+})
+
+const showThinkingLevelSelect = computed(() => {
+  return settingForm.value.api === 'official' || settingForm.value.api === 'gemini'
+})
+
+// 按当前选中模型动态给出官方支持的 Thinking level 选项与默认档位
+const modelDefaultThinkingLabel = computed(() => {
+  const m = (currentModelSelect.value || '').replace(/:search$/, '').trim()
+  if (/^gemini-3\.5-flash-lite/.test(m)) return 'minimal'
+  if (/^gemini-3\.8-flash/.test(m)) return 'medium'
+  if (/^gemini-(helium|4-hydrogen|4-neon|4-carbon|4-argon)/.test(m)) return 'high'
+  return ''
+})
+
+const thinkingLevelOptions = computed(() => {
+  const m = (currentModelSelect.value || '').replace(/:search$/, '').trim()
+  const def = modelDefaultThinkingLabel.value
+  const autoOpt = { value: 'auto', label: def ? `默认(${def})` : '默认' }
+
+  if (/^gemini-helium/.test(m)) {
+    return [
+      autoOpt,
+      { value: 'minimal', label: 'Minimal' },
+      { value: 'low', label: 'Low' },
+      { value: 'medium', label: 'Medium' },
+      { value: 'high', label: 'High' },
+      { value: 'xhigh', label: 'XHigh' },
+    ]
+  }
+  if (/^gemini-(4-hydrogen|4-neon)/.test(m)) {
+    return [
+      autoOpt,
+      { value: 'low', label: 'Low' },
+      { value: 'medium', label: 'Medium' },
+      { value: 'high', label: 'High' },
+      { value: 'xhigh', label: 'XHigh' },
+    ]
+  }
+  if (/^gemini-(4-carbon|4-argon|3\.8-flash)/.test(m)) {
+    return [
+      autoOpt,
+      { value: 'low', label: 'Low' },
+      { value: 'medium', label: 'Medium' },
+      { value: 'high', label: 'High' },
+    ]
+  }
+  if (/^gemini-3\.5-flash-lite/.test(m)) {
+    return [
+      autoOpt,
+      { value: 'minimal', label: 'Minimal' },
+      { value: 'low', label: 'Low' },
+      { value: 'medium', label: 'Medium' },
+      { value: 'high', label: 'High' },
+    ]
+  }
+  return [
+    autoOpt,
+    { value: 'minimal', label: 'Minimal' },
+    { value: 'low', label: 'Low' },
+    { value: 'medium', label: 'Medium' },
+    { value: 'high', label: 'High' },
+    { value: 'xhigh', label: 'XHigh' },
+  ]
+})
+
+// 切换模型时若原档位不受新模型支持，自动回到 auto
+watch(thinkingLevelOptions, opts => {
+  if (!opts.some(o => o.value === thinkingLevel.value)) {
+    thinkingLevel.value = 'auto'
+  }
 })
 
 watch(
@@ -1245,6 +1342,17 @@ async function processChat(userMessage: HumanMessage, systemMessage?: string) {
   history.value.push(new AIMessage(''))
   const aiDisplayIndex = displayHistory.value.length - 1
   clearThoughtMetaAt(aiDisplayIndex)
+
+  // 记录本轮实际生效的 Thinking level 标签，便于显示与追溯
+  const activeEffort =
+    showThinkingLevelSelect.value && thinkingLevel.value !== 'auto'
+      ? thinkingLevel.value
+      : undefined
+  if (showThinkingLevelSelect.value) {
+    thoughtLevelByIndex.value[aiDisplayIndex] =
+      activeEffort || (modelDefaultThinkingLabel.value ? `默认:${modelDefaultThinkingLabel.value}` : '默认')
+  }
+
   await scrollToBottom()
 
   let thoughtTranslateTriggered = false
@@ -1268,6 +1376,7 @@ async function processChat(userMessage: HumanMessage, systemMessage?: string) {
 
     await getAgentResponse({
       ...currentConfig,
+      thinkingLevel: activeEffort,
       recursionLimit: settings.agentMaxIterations,
       messages: finalMessages,
       tools,
@@ -1302,6 +1411,7 @@ async function processChat(userMessage: HumanMessage, systemMessage?: string) {
   } else {
     await getChatResponse({
       ...currentConfig,
+      thinkingLevel: activeEffort,
       messages: finalMessages,
       errorIssue,
       loading,
