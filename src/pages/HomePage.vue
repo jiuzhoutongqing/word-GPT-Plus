@@ -17,7 +17,7 @@
       <div class="flex justify-between rounded-sm p-1">
         <div class="flex flex-1 items-center gap-2 text-accent">
           <Sparkles :size="18" />
-          <span class="text-sm font-semibold text-main" title="Geology v2.5">Geology</span>
+          <span class="text-sm font-semibold text-main" title="Geology v2.6">Geology</span>
         </div>
         <div class="flex items-center gap-1 rounded-md border border-accent/10">
           <CustomButton
@@ -163,7 +163,7 @@
                   />
                   <span v-else-if="segment.type === 'text'">{{ segment.text.trim() }}</span>
 
-                  <!-- 双层思考结构 + 简体中文自动翻译（v2.5 独立超时与零重试） -->
+                  <!-- 双层思考结构 + 流式自动中译（v2.6） -->
                   <details
                     v-else
                     class="thought-outer group/outer mb-2 w-full"
@@ -625,7 +625,7 @@ function getDisplayedThoughtText(index: number, rawThought: string): string {
   return rawThought
 }
 
-// 每个模型独立 AbortController + maxRetries: 0，避免前一个超时拖垮后一个并透出全部真实错误
+// 改走与主对话完全一致的 stream() 流式通道，彻底避开非流式 content-encoding 解码失败
 async function translateThoughtToChinese(index: number, rawThought: string) {
   if (translatingThoughtByIndex.value[index] || translatedThoughtsByIndex.value[index]) return
   const cleaned = rawThought.replace(/\n*\|\>\n*/g, '\n\n').trim()
@@ -653,7 +653,7 @@ async function translateThoughtToChinese(index: number, rawThought: string) {
 
       for (const modelName of candidateModels) {
         const modelController = new AbortController()
-        const timeoutMs = modelName === 'gemini-3.5-flash-lite' ? 12000 : 25000
+        const timeoutMs = modelName === 'gemini-3.5-flash-lite' ? 15000 : 25000
         const timeoutId = setTimeout(() => modelController.abort(), timeoutMs)
 
         try {
@@ -666,10 +666,12 @@ async function translateThoughtToChinese(index: number, rawThought: string) {
             temperature: 0.1,
             maxTokens: 8192,
             maxRetries: 0,
-            streaming: false,
           })
-          const resp = await client.invoke(msgs, { signal: modelController.signal })
-          const rawText = messageContentToText(resp.content)
+          const stream = await client.stream(msgs, { signal: modelController.signal })
+          let rawText = ''
+          for await (const chunk of stream) {
+            rawText += messageContentToText(chunk.content)
+          }
           const sanitized = rawText
             .replace(/<(think|thought)(?:\s[^>]*)?>[\s\S]*?<\/\s*\1\s*>/gi, '')
             .replace(/<(think|thought)(?:\s[^>]*)?>[\s\S]*$/gi, '')
@@ -699,7 +701,7 @@ async function translateThoughtToChinese(index: number, rawThought: string) {
       }
       for (const modelName of candidateModels) {
         const modelController = new AbortController()
-        const timeoutMs = modelName === 'gemini-3.5-flash-lite' ? 12000 : 25000
+        const timeoutMs = modelName === 'gemini-3.5-flash-lite' ? 15000 : 25000
         const timeoutId = setTimeout(() => modelController.abort(), timeoutMs)
 
         try {
@@ -710,8 +712,11 @@ async function translateThoughtToChinese(index: number, rawThought: string) {
             maxOutputTokens: 8192,
             maxRetries: 0,
           })
-          const resp = await client.invoke(msgs, { signal: modelController.signal })
-          const rawText = messageContentToText(resp.content)
+          const stream = await client.stream(msgs, { signal: modelController.signal })
+          let rawText = ''
+          for await (const chunk of stream) {
+            rawText += messageContentToText(chunk.content)
+          }
           const sanitized = rawText
             .replace(/<(think|thought)(?:\s[^>]*)?>[\s\S]*?<\/\s*\1\s*>/gi, '')
             .replace(/<(think|thought)(?:\s[^>]*)?>[\s\S]*$/gi, '')
