@@ -17,7 +17,7 @@
       <div class="flex justify-between rounded-sm p-1">
         <div class="flex flex-1 items-center gap-2 text-accent">
           <Sparkles :size="18" />
-          <span class="text-sm font-semibold text-main" title="Geology v2.1">Geology</span>
+          <span class="text-sm font-semibold text-main" title="Geology v2.2">Geology</span>
         </div>
         <div class="flex items-center gap-1 rounded-md border border-accent/10">
           <CustomButton
@@ -163,7 +163,7 @@
                   />
                   <span v-else-if="segment.type === 'text'">{{ segment.text.trim() }}</span>
 
-                  <!-- 1:1 复刻图 2（收起态）与图 3（展开态双层结构） -->
+                  <!-- 1:1 复刻图 2/图 3 双层思考结构 + 简体中文自动翻译 -->
                   <details
                     v-else
                     class="thought-outer group/outer mb-2 w-full"
@@ -183,7 +183,7 @@
                       />
                       <span class="min-w-0 truncate">
                         <template v-if="isThoughtStreaming(msg, index, segment)">
-                          {{ getThoughtHeadline(segment.text, true) }}
+                          {{ getThoughtHeadline(getDisplayedThoughtText(index, segment.text), true) }}
                         </template>
                         <template v-else>
                           思考过程
@@ -201,45 +201,70 @@
                       />
                     </summary>
 
-                    <!-- 展开态：左侧竖线引导 + 内层步骤标题(带绿勾) + 浅灰圆角详情框 + 底部秒数 -->
+                    <!-- 展开态：左侧竖线引导 + 步骤标题(带绿勾) + 中英切换 + 浅灰圆角详情框 + 底部秒数 -->
                     <div class="mt-1.5 ml-1.5 border-l border-slate-200 pl-3">
                       <details open class="group/inner">
                         <summary
-                          class="thought-summary mb-1.5 inline-flex max-w-full cursor-pointer list-none items-center gap-1.5 text-xs font-medium text-slate-700 select-none"
+                          class="thought-summary mb-1.5 flex max-w-full cursor-pointer list-none items-center justify-between gap-2 text-xs font-medium text-slate-700 select-none"
                         >
-                          <Loader2
-                            v-if="isThoughtStreaming(msg, index, segment)"
-                            :size="12"
-                            class="shrink-0 animate-spin text-accent"
-                          />
-                          <Sparkles
-                            v-else
-                            :size="12"
-                            class="shrink-0 text-slate-500"
-                          />
-                          <span class="min-w-0 truncate">
-                            {{ getThoughtHeadline(segment.text, isThoughtStreaming(msg, index, segment)) }}
-                          </span>
-                          <Check
+                          <div class="flex min-w-0 items-center gap-1.5">
+                            <Loader2
+                              v-if="isThoughtStreaming(msg, index, segment)"
+                              :size="12"
+                              class="shrink-0 animate-spin text-accent"
+                            />
+                            <Sparkles
+                              v-else
+                              :size="12"
+                              class="shrink-0 text-slate-500"
+                            />
+                            <span class="min-w-0 truncate">
+                              {{ getThoughtHeadline(getDisplayedThoughtText(index, segment.text), isThoughtStreaming(msg, index, segment)) }}
+                            </span>
+                            <Check
+                              v-if="!isThoughtStreaming(msg, index, segment)"
+                              :size="13"
+                              class="shrink-0 text-emerald-600"
+                            />
+                            <ChevronDown
+                              :size="13"
+                              class="shrink-0 text-slate-400 transition-transform group-open/inner:rotate-180"
+                            />
+                          </div>
+
+                          <!-- 右侧中英切换/手动翻译按钮 -->
+                          <button
                             v-if="!isThoughtStreaming(msg, index, segment)"
-                            :size="13"
-                            class="shrink-0 text-emerald-600"
-                          />
-                          <ChevronDown
-                            :size="13"
-                            class="shrink-0 text-slate-400 transition-transform group-open/inner:rotate-180"
-                          />
+                            type="button"
+                            class="shrink-0 cursor-pointer rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] font-normal text-slate-500 hover:border-accent hover:text-accent"
+                            @click.prevent.stop="handleThoughtLangButton(index, segment.text)"
+                          >
+                            <template v-if="translatingThoughtByIndex[index]">
+                              翻译中...
+                            </template>
+                            <template v-else-if="translatedThoughtsByIndex[index]">
+                              {{ showOriginalThoughtByIndex[index] ? '查看中文' : 'EN 原文' }}
+                            </template>
+                            <template v-else-if="isMostlyEnglish(segment.text)">
+                              译为中文
+                            </template>
+                            <template v-else>
+                              中文
+                            </template>
+                          </button>
                         </summary>
                         <div
                           class="thought-body max-h-64 overflow-y-auto rounded-lg bg-[#f3f4f6] px-3 py-2 text-xs leading-relaxed text-slate-600"
-                          v-html="formatThoughtBodyHtml(segment.text)"
+                          v-html="formatThoughtBodyHtml(getDisplayedThoughtText(index, segment.text))"
                         />
                       </details>
-                      <div
-                        v-if="getThoughtBadgeSeconds(msg, index, segment)"
-                        class="mt-1 text-[11px] text-slate-500"
-                      >
-                        {{ getThoughtBadgeSeconds(msg, index, segment) }}s
+                      <div class="mt-1 flex items-center gap-2 text-[11px] text-slate-500">
+                        <span v-if="getThoughtBadgeSeconds(msg, index, segment)">
+                          {{ getThoughtBadgeSeconds(msg, index, segment) }}s
+                        </span>
+                        <span v-if="translatingThoughtByIndex[index]" class="text-accent">
+                          正在转为简体中文...
+                        </span>
                       </div>
                     </div>
                   </details>
@@ -468,6 +493,25 @@ const promptSystemMap = new WeakMap<Message, string>()
 const replyDurationMap = new WeakMap<Message, string>()
 const thoughtDurationByIndex = ref<Record<number, string>>({})
 
+// 思考过程自动中文翻译状态
+const translatedThoughtsByIndex = ref<Record<number, string>>({})
+const translatingThoughtByIndex = ref<Record<number, boolean>>({})
+const showOriginalThoughtByIndex = ref<Record<number, boolean>>({})
+
+function clearThoughtMeta() {
+  thoughtDurationByIndex.value = {}
+  translatedThoughtsByIndex.value = {}
+  translatingThoughtByIndex.value = {}
+  showOriginalThoughtByIndex.value = {}
+}
+
+function clearThoughtMetaAt(idx: number) {
+  delete thoughtDurationByIndex.value[idx]
+  delete translatedThoughtsByIndex.value[idx]
+  delete translatingThoughtByIndex.value[idx]
+  delete showOriginalThoughtByIndex.value[idx]
+}
+
 function loadSavedPrompts() {
   const stored = localStorage.getItem('savedPrompts')
   let parsed: SavedPrompt[] = []
@@ -555,6 +599,123 @@ function getReplyCharCount(msg: Message): number {
 
 function isCurrentGenerating(msg: Message, index: number): boolean {
   return loading.value && msg instanceof AIMessage && index === displayHistory.value.length - 1
+}
+
+// 判断思考文本是否主要为英文（若已为中文则无需消耗额外翻译请求）
+function isMostlyEnglish(text: string): boolean {
+  const cleaned = text.replace(/\n*\|\>\n*/g, '').replace(/\s+/g, '')
+  if (!cleaned) return false
+  const asciiLetters = (cleaned.match(/[A-Za-z]/g) || []).length
+  const cjkChars = (cleaned.match(/[\u4e00-\u9fff]/g) || []).length
+  if (cjkChars > asciiLetters) return false
+  return asciiLetters / cleaned.length >= 0.35
+}
+
+function getDisplayedThoughtText(index: number, rawThought: string): string {
+  const translated = translatedThoughtsByIndex.value[index]
+  if (translated && !showOriginalThoughtByIndex.value[index]) {
+    return translated
+  }
+  return rawThought
+}
+
+// 调用极速轻量模型将英文思考摘要译为专业简体中文（后台非阻塞）
+async function translateThoughtToChinese(index: number, rawThought: string) {
+  if (translatingThoughtByIndex.value[index] || translatedThoughtsByIndex.value[index]) return
+  const cleaned = rawThought.replace(/\n*\|\>\n*/g, '\n\n').trim()
+  if (!cleaned || !isMostlyEnglish(cleaned)) return
+
+  const settings = settingForm.value
+  const sysPrompt =
+    '你是熟悉石油地质学、油气地球化学与旋回地层学的专业翻译。请将以下英文 AI 思考摘要准确翻译为流畅、专业的简体中文。必须保留原有的 **粗体小标题** 格式和段落换行，不要添加任何多余解释、前言或标签。'
+
+  translatingThoughtByIndex.value[index] = true
+  try {
+    let result = ''
+
+    if (settings.api === 'official' && settings.officialAPIKey) {
+      const base = (settings.officialBasePath || 'https://9gemini.20202024.cc/v1').trim().replace(/\/+$/, '')
+      const url = base.endsWith('/chat/completions') ? base : `${base}/chat/completions`
+
+      const tryModels = ['gemini-3.5-flash-lite']
+      if (settings.officialModelSelect && settings.officialModelSelect !== 'gemini-3.5-flash-lite') {
+        tryModels.push(settings.officialModelSelect.replace(/:search$/, ''))
+      }
+
+      for (const modelName of tryModels) {
+        const resp = await fetch(url, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${settings.officialAPIKey}`,
+          },
+          body: JSON.stringify({
+            model: modelName,
+            messages: [
+              { role: 'system', content: sysPrompt },
+              { role: 'user', content: cleaned },
+            ],
+            temperature: 0.1,
+            max_tokens: 2048,
+            reasoning_effort: 'none',
+            stream: false,
+          }),
+        })
+        if (resp.ok) {
+          const data = await resp.json()
+          const text = data?.choices?.[0]?.message?.content
+          if (typeof text === 'string' && text.trim()) {
+            result = text
+            break
+          }
+        }
+      }
+    } else if (settings.api === 'gemini' && settings.geminiAPIKey) {
+      const url = 'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent'
+      const resp = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': settings.geminiAPIKey,
+        },
+        body: JSON.stringify({
+          system_instruction: { parts: [{ text: sysPrompt }] },
+          contents: [{ role: 'user', parts: [{ text: cleaned }] }],
+          generationConfig: { temperature: 0.1, maxOutputTokens: 2048 },
+        }),
+      })
+      if (resp.ok) {
+        const data = await resp.json()
+        const parts = data?.candidates?.[0]?.content?.parts || []
+        result = parts
+          .filter((p: Record<string, unknown>) => !p.thought && typeof p.text === 'string')
+          .map((p: Record<string, unknown>) => p.text)
+          .join('\n')
+      }
+    }
+
+    const sanitized = result
+      .replace(/<(think|thought)(?:\s[^>]*)?>[\s\S]*?<\/\s*\1\s*>/gi, '')
+      .replace(/<(think|thought)(?:\s[^>]*)?>[\s\S]*$/gi, '')
+      .trim()
+
+    if (sanitized) {
+      translatedThoughtsByIndex.value[index] = sanitized
+      showOriginalThoughtByIndex.value[index] = false
+    }
+  } catch (error) {
+    logDiagnostic('warn', '[ThoughtTranslate] Failed to translate thought summary', { error })
+  } finally {
+    translatingThoughtByIndex.value[index] = false
+  }
+}
+
+function handleThoughtLangButton(index: number, rawThought: string) {
+  if (translatedThoughtsByIndex.value[index]) {
+    showOriginalThoughtByIndex.value[index] = !showOriginalThoughtByIndex.value[index]
+    return
+  }
+  translateThoughtToChinese(index, rawThought).catch(() => {})
 }
 
 // 划词实时感知状态
@@ -714,7 +875,7 @@ function startNewChat() {
   }
   userInput.value = ''
   history.value = []
-  thoughtDurationByIndex.value = {}
+  clearThoughtMeta()
   threadId.value = uuidv4()
   customSystemPrompt.value = ''
   selectedPromptId.value = ''
@@ -869,7 +1030,7 @@ function deleteMessage(aiMsg: Message) {
     history.value.splice(aiIdx, 1)
   }
 
-  thoughtDurationByIndex.value = {}
+  clearThoughtMeta()
   if (mode.value === 'agent') {
     threadId.value = uuidv4()
     currentCheckpointId.value = ''
@@ -907,7 +1068,7 @@ async function regenerateMessage(aiMsg: Message) {
   const freshHuman = new HumanMessage(humanText)
 
   history.value = history.value.slice(0, humanIdx)
-  delete thoughtDurationByIndex.value[aiIdx]
+  clearThoughtMetaAt(aiIdx)
   if (mode.value === 'agent') {
     threadId.value = uuidv4()
     currentCheckpointId.value = ''
@@ -960,21 +1121,14 @@ Do not perform destructive actions (like clearing the whole document) unless exp
 const standardPrompt = (lang: string) =>
   `You are a helpful Petroleum Geology, Organic Geochemistry, and Cyclostratigraphy specialist. Always reply in Simplified Chinese when the user writes in Chinese (otherwise reply in ${lang}). When structuring headings, start from # (H1), then ## (H2), then ### (H3) consistently; prefer clean Unicode/HTML subscripts rather than $...$ LaTeX wrappers for geological parameters.`
 
-// 引导模型在内部思考与每步小标题中也尽量使用简体中文（不影响最终正文语种）
-const CHINESE_THOUGHT_HINT =
-  '\n\n[内部思考语言偏好] 请尽可能使用简体中文进行内部思考（thinking / thought summary），并将每一步的粗体小标题写成简短清晰的中文（例如：**分析有机碳赋存特征**、**核查最新文献进展**）。注意：此偏好仅作用于内部思考摘要，最终正文输出语言仍严格遵循上述任务要求。'
-
 async function processChat(userMessage: HumanMessage, systemMessage?: string) {
   const settings = settingForm.value
   const { replyLanguage: lang, api: provider } = settings
 
   const isAgentMode = mode.value === 'agent'
 
-  const baseSystemMessage =
+  const finalSystemMessage =
     systemMessage || customSystemPrompt.value || (isAgentMode ? agentPrompt(lang) : standardPrompt(lang))
-  const finalSystemMessage = baseSystemMessage.includes('内部思考语言偏好')
-    ? baseSystemMessage
-    : `${baseSystemMessage}${CHINESE_THOUGHT_HINT}`
 
   promptSystemMap.set(toRaw(userMessage), finalSystemMessage)
   const defaultSystemMessage = new SystemMessage(finalSystemMessage)
@@ -1042,16 +1196,23 @@ async function processChat(userMessage: HumanMessage, systemMessage?: string) {
 
   history.value.push(new AIMessage(''))
   const aiDisplayIndex = displayHistory.value.length - 1
-  delete thoughtDurationByIndex.value[aiDisplayIndex]
+  clearThoughtMetaAt(aiDisplayIndex)
   await scrollToBottom()
 
-  const captureThoughtDuration = (text: string) => {
-    if (
-      !thoughtDurationByIndex.value[aiDisplayIndex] &&
-      /<\/\s*(think|thought)\s*>/i.test(text) &&
-      thinkingSeconds.value > 0
-    ) {
-      thoughtDurationByIndex.value[aiDisplayIndex] = thinkingSeconds.value.toFixed(1)
+  let thoughtTranslateTriggered = false
+  const handleThoughtCompleted = (text: string) => {
+    if (!thoughtDurationByIndex.value[aiDisplayIndex] && /<\/\s*(think|thought)\s*>/i.test(text)) {
+      if (thinkingSeconds.value > 0) {
+        thoughtDurationByIndex.value[aiDisplayIndex] = thinkingSeconds.value.toFixed(1)
+      }
+      if (!thoughtTranslateTriggered) {
+        thoughtTranslateTriggered = true
+        const seg = splitThinkSegments(text).find(s => s.type === 'think')
+        if (seg?.text && isMostlyEnglish(seg.text)) {
+          // 后台无感自动翻译思考摘要为简体中文，不阻塞正文输出
+          translateThoughtToChinese(aiDisplayIndex, seg.text).catch(() => {})
+        }
+      }
     }
   }
 
@@ -1069,7 +1230,7 @@ async function processChat(userMessage: HumanMessage, systemMessage?: string) {
       threadId: threadId.value,
       checkpointId: currentCheckpointId.value,
       onStream: (text: string) => {
-        captureThoughtDuration(text)
+        handleThoughtCompleted(text)
         const lastIndex = history.value.length - 1
         history.value[lastIndex] = new AIMessage(text)
         scrollToBottom().catch(error => logDiagnostic('error', '[Chat] Scroll failed', { error }))
@@ -1100,12 +1261,21 @@ async function processChat(userMessage: HumanMessage, systemMessage?: string) {
       abortSignal: abortController.value?.signal,
       threadId: threadId.value,
       onStream: (text: string) => {
-        captureThoughtDuration(text)
+        handleThoughtCompleted(text)
         const lastIndex = history.value.length - 1
         history.value[lastIndex] = new AIMessage(text)
         scrollToBottom().catch(error => logDiagnostic('error', '[Chat] Scroll failed', { error }))
       },
     })
+  }
+
+  // 若结束时仍有未闭合的英文思考（例如中途停止），兜底触发一次翻译
+  if (!thoughtTranslateTriggered) {
+    const finalMsg = history.value[history.value.length - 1]
+    const seg = splitThinkSegments(getMessageText(finalMsg)).find(s => s.type === 'think')
+    if (seg?.text && isMostlyEnglish(seg.text)) {
+      translateThoughtToChinese(aiDisplayIndex, seg.text).catch(() => {})
+    }
   }
 
   if (errorIssue.value) {
@@ -1178,7 +1348,6 @@ const cleanMessageText = (msg: Message): string => {
     .trim()
 }
 
-// 统一兼容 <think>...</think> 和 <thought>...</thought>（含流式未闭合状态）
 const splitThinkSegments = (text: string): RenderSegment[] => {
   if (!text) return []
 
@@ -1236,7 +1405,6 @@ function escapeHtml(str: string): string {
     .replace(/"/g, '&quot;')
 }
 
-// 渲染展开态的思考详情（真加粗小标题，去掉 ** 和 |>，复刻图 3 灰框风格）
 function formatThoughtBodyHtml(rawThought: string): string {
   const cleaned = rawThought.replace(/\n*\|\>\n*/g, '\n\n').trim()
   if (!cleaned) return ''
@@ -1246,7 +1414,6 @@ function formatThoughtBodyHtml(rawThought: string): string {
   for (const line of lines) {
     const trimmed = line.trim()
     if (!trimmed) continue
-    // 整行加粗的小标题（如 **Evaluating recent cyclostratigraphy...**）
     const titleMatch = trimmed.match(/^\*\*([^*\n]+?)\*\*$/)
     if (titleMatch?.[1]) {
       blocks.push(`<div class="thought-step-title">${escapeHtml(titleMatch[1].trim())}</div>`)
@@ -1317,7 +1484,7 @@ function initData() {
 async function handleRestore(checkpointId: string) {
   currentCheckpointId.value = checkpointId
   showCheckpoints.value = false
-  thoughtDurationByIndex.value = {}
+  clearThoughtMeta()
 
   const checkpointTuple = await saver.getTuple({
     configurable: { thread_id: threadId.value, checkpoint_id: checkpointId },
@@ -1362,7 +1529,7 @@ async function loadThreadHistory(targetThreadId: string) {
 async function handleSelectThread(newThreadId: string) {
   threadId.value = newThreadId
   showCheckpoints.value = false
-  thoughtDurationByIndex.value = {}
+  clearThoughtMeta()
   await loadThreadHistory(newThreadId)
 }
 
