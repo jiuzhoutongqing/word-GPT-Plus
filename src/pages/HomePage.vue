@@ -17,7 +17,7 @@
       <div class="flex justify-between rounded-sm p-1">
         <div class="flex flex-1 items-center gap-2 text-accent">
           <Sparkles :size="18" />
-          <span class="text-sm font-semibold text-main" title="Geology v2.3">Geology</span>
+          <span class="text-sm font-semibold text-main" title="Geology v2.4">Geology</span>
         </div>
         <div class="flex items-center gap-1 rounded-md border border-accent/10">
           <CustomButton
@@ -163,7 +163,7 @@
                   />
                   <span v-else-if="segment.type === 'text'">{{ segment.text.trim() }}</span>
 
-                  <!-- 双层思考结构 + 简体中文自动翻译（v2.3 修复失败与报错透出） -->
+                  <!-- 双层思考结构 + 简体中文自动翻译（v2.4 复用 LangChain 客户端） -->
                   <details
                     v-else
                     class="thought-outer group/outer mb-2 w-full"
@@ -201,7 +201,7 @@
                       />
                     </summary>
 
-                    <!-- 展开态：左侧竖线引导 + 步骤标题(带绿勾) + 中英切换 + 浅灰圆角详情框 + 底部状态 -->
+                    <!-- 展开态：左侧竖线引导 + 步骤标题(带绿勾) + 中英切换 + 圆角详情框 -->
                     <div class="mt-1.5 ml-1.5 border-l border-slate-200 pl-3">
                       <details open class="group/inner">
                         <summary
@@ -232,7 +232,6 @@
                             />
                           </div>
 
-                          <!-- 右侧中英切换/手动重试翻译按钮 -->
                           <button
                             v-if="!isThoughtStreaming(msg, index, segment)"
                             type="button"
@@ -254,7 +253,7 @@
                           </button>
                         </summary>
                         <div
-                          class="thought-body max-h-64 overflow-y-auto rounded-lg bg-[#f3f4f6] px-3 py-2 text-xs leading-relaxed text-slate-600"
+                          class="thought-body max-h-[420px] overflow-y-auto rounded-lg bg-[#f3f4f6] px-3 py-2 text-xs leading-relaxed text-slate-600"
                           v-html="formatThoughtBodyHtml(getDisplayedThoughtText(index, segment.text))"
                         />
                       </details>
@@ -284,7 +283,7 @@
               </template>
             </div>
 
-            <!-- 回复操作栏（生成完成后显示：替换、追加、复制、再次生成、删除 + 字数与总耗时） -->
+            <!-- 回复操作栏 -->
             <div
               v-if="msg instanceof AIMessage && !isCurrentGenerating(msg, index)"
               class="flex flex-wrap items-center gap-1"
@@ -435,6 +434,8 @@
 <script lang="ts" setup>
 import type { Message } from '@langchain/core/messages'
 import { AIMessage, HumanMessage, SystemMessage } from '@langchain/core/messages'
+import { ChatGoogleGenerativeAI } from '@langchain/google-genai'
+import { ChatOpenAI } from '@langchain/openai'
 import {
   BotMessageSquare,
   Check,
@@ -624,7 +625,7 @@ function getDisplayedThoughtText(index: number, rawThought: string): string {
   return rawThought
 }
 
-// 后台调用接口将英文思考摘要译为专业简体中文（移除会触发 400 的 reasoning_effort: 'none'，改用 extra_body 关闭思考并返回真实报错）
+// 直接复用主对话的 LangChain 客户端翻译英文思考摘要（彻底避开原生 fetch 的 CORS / Failed to fetch）
 async function translateThoughtToChinese(index: number, rawThought: string) {
   if (translatingThoughtByIndex.value[index] || translatedThoughtsByIndex.value[index]) return
   const cleaned = rawThought.replace(/\n*\|\>\n*/g, '\n\n').trim()
@@ -639,15 +640,13 @@ async function translateThoughtToChinese(index: number, rawThought: string) {
 
   let lastErrMsg = ''
   const controller = new AbortController()
-  const timeoutId = setTimeout(() => controller.abort(), 20000)
+  const timeoutId = setTimeout(() => controller.abort(), 25000)
 
   try {
     let result = ''
+    const msgs = [new SystemMessage(sysPrompt), new HumanMessage(cleaned)]
 
     if (settings.api === 'official' && settings.officialAPIKey) {
-      const base = (settings.officialBasePath || 'https://9gemini.20202024.cc/v1').trim().replace(/\/+$/, '')
-      const url = base.endsWith('/chat/completions') ? base : `${base}/chat/completions`
-
       const candidateModels = ['gemini-3.5-flash-lite']
       const currentClean = (settings.officialModelSelect || '').replace(/:search$/, '').trim()
       if (currentClean && !candidateModels.includes(currentClean)) {
@@ -655,90 +654,60 @@ async function translateThoughtToChinese(index: number, rawThought: string) {
       }
 
       for (const modelName of candidateModels) {
-        const resp = await fetch(url, {
-          method: 'POST',
-          signal: controller.signal,
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${settings.officialAPIKey}`,
-          },
-          body: JSON.stringify({
-            model: modelName,
-            messages: [
-              { role: 'system', content: sysPrompt },
-              { role: 'user', content: cleaned },
-            ],
-            temperature: 0.1,
-            max_tokens: 4096,
-            stream: false,
-            extra_body: {
-              google: {
-                thinking_config: {
-                  includeThoughts: false,
-                },
-              },
+        try {
+          const client = new ChatOpenAI({
+            modelName,
+            configuration: {
+              apiKey: settings.officialAPIKey,
+              baseURL: settings.officialBasePath || 'https://api.openai.com/v1',
             },
-          }),
-        })
-
-        if (!resp.ok) {
-          const errText = await resp.text().catch(() => '')
-          lastErrMsg = `${modelName} HTTP ${resp.status}${errText ? `: ${errText.slice(0, 60)}` : ''}`
-          continue
-        }
-
-        const data = await resp.json()
-        const rawContent = data?.choices?.[0]?.message?.content
-        const text =
-          typeof rawContent === 'string'
-            ? rawContent
-            : Array.isArray(rawContent)
-              ? rawContent.map((p: Record<string, unknown>) => (typeof p?.text === 'string' ? p.text : '')).join('')
-              : ''
-
-        const sanitized = text
-          .replace(/<(think|thought)(?:\s[^>]*)?>[\s\S]*?<\/\s*\1\s*>/gi, '')
-          .replace(/<(think|thought)(?:\s[^>]*)?>[\s\S]*$/gi, '')
-          .trim()
-
-        if (sanitized) {
-          result = sanitized
-          break
-        } else {
+            temperature: 0.1,
+            maxTokens: 4096,
+            streaming: false,
+          })
+          const resp = await client.invoke(msgs, { signal: controller.signal })
+          const rawText = messageContentToText(resp.content)
+          const sanitized = rawText
+            .replace(/<(think|thought)(?:\s[^>]*)?>[\s\S]*?<\/\s*\1\s*>/gi, '')
+            .replace(/<(think|thought)(?:\s[^>]*)?>[\s\S]*$/gi, '')
+            .replace(/\n*\|\>\n*/g, '\n\n')
+            .trim()
+          if (sanitized) {
+            result = sanitized
+            break
+          }
           lastErrMsg = `${modelName} 返回为空`
+        } catch (err) {
+          lastErrMsg = `${modelName}: ${err instanceof Error ? err.message.slice(0, 60) : String(err)}`
         }
       }
     } else if (settings.api === 'gemini' && settings.geminiAPIKey) {
-      const url = 'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent'
-      const resp = await fetch(url, {
-        method: 'POST',
-        signal: controller.signal,
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': settings.geminiAPIKey,
-        },
-        body: JSON.stringify({
-          system_instruction: { parts: [{ text: sysPrompt }] },
-          contents: [{ role: 'user', parts: [{ text: cleaned }] }],
-          generationConfig: {
+      const candidateModels = ['gemini-3.5-flash-lite']
+      if (settings.geminiModelSelect && !candidateModels.includes(settings.geminiModelSelect)) {
+        candidateModels.push(settings.geminiModelSelect)
+      }
+      for (const modelName of candidateModels) {
+        try {
+          const client = new ChatGoogleGenerativeAI({
+            model: modelName,
+            apiKey: settings.geminiAPIKey,
             temperature: 0.1,
             maxOutputTokens: 4096,
-            thinkingConfig: { includeThoughts: false },
-          },
-        }),
-      })
-      if (!resp.ok) {
-        const errText = await resp.text().catch(() => '')
-        lastErrMsg = `Gemini HTTP ${resp.status}${errText ? `: ${errText.slice(0, 60)}` : ''}`
-      } else {
-        const data = await resp.json()
-        const parts = data?.candidates?.[0]?.content?.parts || []
-        result = parts
-          .filter((p: Record<string, unknown>) => !p.thought && typeof p.text === 'string')
-          .map((p: Record<string, unknown>) => p.text)
-          .join('\n')
-          .trim()
-        if (!result) lastErrMsg = 'Gemini 返回为空'
+          })
+          const resp = await client.invoke(msgs, { signal: controller.signal })
+          const rawText = messageContentToText(resp.content)
+          const sanitized = rawText
+            .replace(/<(think|thought)(?:\s[^>]*)?>[\s\S]*?<\/\s*\1\s*>/gi, '')
+            .replace(/<(think|thought)(?:\s[^>]*)?>[\s\S]*$/gi, '')
+            .trim()
+          if (sanitized) {
+            result = sanitized
+            break
+          }
+          lastErrMsg = `${modelName} 返回为空`
+        } catch (err) {
+          lastErrMsg = `${modelName}: ${err instanceof Error ? err.message.slice(0, 60) : String(err)}`
+        }
       }
     } else {
       lastErrMsg = '当前接口暂不支持自动翻译思考过程'
@@ -754,7 +723,7 @@ async function translateThoughtToChinese(index: number, rawThought: string) {
   } catch (error) {
     const msg =
       error instanceof Error && error.name === 'AbortError'
-        ? '中译超时（20s）'
+        ? '中译超时（25s）'
         : error instanceof Error
           ? `中译失败：${error.message.slice(0, 60)}`
           : '中译失败，请重试'
