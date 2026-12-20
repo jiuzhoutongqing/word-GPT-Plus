@@ -1,6 +1,13 @@
 import type { Ref } from 'vue'
 
 class WordFormatter {
+  private static stripThoughts(text: string): string {
+    return text
+      .replace(/<(think|thought)>[\s\S]*?<\/\1>/gi, '')
+      .replace(/<(think|thought)>[\s\S]*$/gi, '')
+      .replace(/\n*\|\>\n*/g, '\n\n')
+  }
+
   private static escapeHtml(str: string): string {
     return str
       .replace(/&/g, '&amp;')
@@ -9,7 +16,6 @@ class WordFormatter {
       .replace(/"/g, '&quot;')
   }
 
-  // 把类似 $g_4-g_3$、$\delta^{13}\text{C}$ 的行内公式转为 Word 原生上下标（不影响 $88 等金额）
   private static convertLatexInlineToTokens(
     text: string,
     tokens: string[],
@@ -42,16 +48,13 @@ class WordFormatter {
     })
   }
 
-  // 行内 Markdown 转 HTML（保留真加粗/斜体/代码/地学上下标，彻底清掉残留星号与井号）
   private static formatInlineHtml(rawText: string): string {
     let text = rawText.trim()
 
-    // 兼容 Gemini 常见的 "***标题**: 内容" 粘连残留
     text = text.replace(/^\*{3}([^*\n]+?)\*{2}([:：]?)/, '**$1**$2')
 
     const tokens: string[] = []
 
-    // 先提取行内代码 `code`
     text = text.replace(/`([^`\n]+)`/g, (_m, code: string) => {
       const idx = tokens.length
       tokens.push(
@@ -60,28 +63,20 @@ class WordFormatter {
       return `@@RAW_HTML_TOKEN_${idx}@@`
     })
 
-    // 转换类似 $g_4-g_3$ 的地学上下标
     text = this.convertLatexInlineToTokens(text, tokens)
 
-    // HTML 转义
     let html = this.escapeHtml(text)
 
-    // 还原显式输出的 <sub>/<sup>
     html = html
       .replace(/&lt;sub&gt;(.*?)&lt;\/sub&gt;/gi, '<sub>$1</sub>')
       .replace(/&lt;sup&gt;(.*?)&lt;\/sup&gt;/gi, '<sup>$1</sup>')
 
-    // 加粗斜体 ***...***
     html = html.replace(/\*\*\*([^\n*]+?)\*\*\*/g, '<strong><em>$1</em></strong>')
-    // 加粗 **...**
     html = html.replace(/\*\*([^\n*]+?)\*\*/g, '<strong>$1</strong>')
-    // 斜体 *...*
     html = html.replace(/(^|[^\w*])\*([^\s*][^*\n]*?[^\s*]|[^\s*])\*(?!\*)/g, '$1<em>$2</em>')
 
-    // 兜底清除未闭合的孤立 ** 或 *** 或行首残留 #
     html = html.replace(/\*{2,}/g, '').replace(/^#{1,6}\s*/, '')
 
-    // 还原代码与上下标占位符
     tokens.forEach((snippet, idx) => {
       html = html.replace(`@@RAW_HTML_TOKEN_${idx}@@`, snippet)
     })
@@ -101,7 +96,6 @@ class WordFormatter {
     return trimmed.split('|').map(cell => cell.trim())
   }
 
-  // 查找下一条非空行
   private static peekNextNonEmptyLine(lines: string[], fromIndex: number): string {
     for (let j = fromIndex; j < lines.length; j++) {
       const t = (lines[j] ?? '').trim()
@@ -110,10 +104,8 @@ class WordFormatter {
     return ''
   }
 
-  // 核心：统一将 Markdown 转为标准分级 HTML（供聊天框预览与 Word 插入共用，保证标题层级完全一致）
   private static markdownToHtml(markdown: string, forWord: boolean): string {
-    const cleaned = markdown
-      .replace(/<think>[\s\S]*?<\/think>/g, '')
+    const cleaned = this.stripThoughts(markdown)
       .replace(/\r\n/g, '\n')
       .replace(/\r/g, '\n')
       .trim()
@@ -122,7 +114,6 @@ class WordFormatter {
 
     const lines = cleaned.split('\n')
 
-    // 自动检测最小标题级别（例如 AI 只输出 ###，则自动映射为一级标题 H1/标题1，避免直接跳到 标题3）
     let minHeadingLevel = 7
     for (const line of lines) {
       const m = line.trim().match(/^(#{1,6})\s+.+$/)
@@ -149,7 +140,6 @@ class WordFormatter {
         continue
       }
 
-      // 1. 代码块
       if (trimmed.startsWith('```')) {
         const codeLines: string[] = []
         i++
@@ -164,7 +154,6 @@ class WordFormatter {
         continue
       }
 
-      // 2. Markdown 表格 -> 真表格
       if (line.includes('|') && i + 1 < lines.length && this.isTableSeparator(lines[i + 1] ?? '')) {
         const headers = this.splitTableRow(line)
         i += 2
@@ -198,7 +187,6 @@ class WordFormatter {
         continue
       }
 
-      // 3. 标题（已统一归一化级别，聊天框与 Word 完全一致）
       const headingMatch = trimmed.match(/^(#{1,6})\s+(.+)$/)
       if (headingMatch?.[1] && headingMatch[2]) {
         const normalizedLevel = Math.max(1, Math.min(6, headingMatch[1].length - headingOffset))
@@ -209,7 +197,6 @@ class WordFormatter {
         continue
       }
 
-      // 4. 引用 >
       if (trimmed.startsWith('>')) {
         const quoteLines: string[] = []
         while (i < lines.length && (lines[i] ?? '').trim().startsWith('>')) {
@@ -222,7 +209,6 @@ class WordFormatter {
         continue
       }
 
-      // 5. 无序列表
       const bulletMatch =
         line.match(/^\s*[-*+]\s+(.+)$/) || line.match(/^\s*\*(\*\*[^*\n]+?\*\*.*)$/)
       if (bulletMatch?.[1]) {
@@ -246,7 +232,6 @@ class WordFormatter {
         continue
       }
 
-      // 6. 有序条目 1. 2. 3.
       const orderedMatch = line.match(/^\s*(\d+)[.)]\s+(.+)$/)
       if (orderedMatch?.[1] && orderedMatch[2]) {
         const nextNonEmpty = this.peekNextNonEmptyLine(lines, i + 1)
@@ -271,7 +256,6 @@ class WordFormatter {
           }
           blocks.push(`<ol style="margin:3pt 0;padding-left:18pt;">${items.join('')}</ol>`)
         } else {
-          // 独立编号小标题（如 "2. **轨道驱动下...**"）：保留准确编号 2. / 3.，不被 Word 重置成 1.
           const num = orderedMatch[1]
           const body = orderedMatch[2].trim()
           const isAllBold = /^\*\*[^*]+\*\*$/.test(body)
@@ -287,7 +271,6 @@ class WordFormatter {
         continue
       }
 
-      // 7. 普通正文段落
       blocks.push(`<p style="${forWord ? 'margin:2pt 0;' : 'margin:3px 0;'}">${this.formatInlineHtml(trimmed)}</p>`)
       i++
     }
@@ -295,15 +278,12 @@ class WordFormatter {
     return blocks.join('')
   }
 
-  // 供聊天界面预览调用
   static toDisplayHtml(markdown: string): string {
     return this.markdownToHtml(markdown, false)
   }
 
-  // 纯文本清洗器（未勾选格式化或复制时使用）
   static stripMarkdown(text: string): string {
-    return text
-      .replace(/<think>[\s\S]*?<\/think>/g, '')
+    return this.stripThoughts(text)
       .replace(/\r\n/g, '\n')
       .replace(/```[\w]*\n?/g, '')
       .replace(/^#{1,6}\s+/gm, '')
@@ -329,11 +309,9 @@ class WordFormatter {
 
       switch (insertType.value) {
         case 'replace':
-          // 删除选中的原文，用新内容替换
           range.insertHtml(html, 'Replace')
           break
         case 'append':
-          // 保留选中的原文，在其后另起段落追加新内容
           range.insertHtml(html, 'After')
           break
         case 'newLine':
