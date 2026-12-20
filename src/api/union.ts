@@ -2,7 +2,6 @@ import type { BaseChatModel } from '@langchain/core/language_models/chat_models'
 import { isAIMessage, isToolMessage } from '@langchain/core/messages'
 import { ChatGoogleGenerativeAI } from '@langchain/google-genai'
 import { ChatGroq } from '@langchain/groq'
-// import { MemorySaver } from '@langchain/langgraph'
 import { ChatOllama } from '@langchain/ollama'
 import { AzureChatOpenAI, ChatOpenAI } from '@langchain/openai'
 import { createAgent } from 'langchain'
@@ -74,7 +73,6 @@ const ModelCreators = {
   },
 }
 
-// const checkpointer = new MemorySaver()
 const checkpointer = new IndexedDBSaver()
 
 async function executeChatFlow(model: BaseChatModel, options: ProviderOptions): Promise<void> {
@@ -102,18 +100,73 @@ async function executeChatFlow(model: BaseChatModel, options: ProviderOptions): 
     )
 
     let fullContent = ''
+    let inReasoningField = false
+
     for await (const chunk of stream) {
       if (options.abortSignal?.aborted) {
         break
       }
 
-      const content = typeof chunk[0].content === 'string' ? chunk[0].content : ''
-      fullContent += content
+      const msg = chunk[0]
+      let chunkText = ''
+
+      // 兼容 OpenAI 兼容接口将思考内容放入 additional_kwargs.reasoning_content 的情况
+      const extraKwargs = (msg?.additional_kwargs ?? {}) as Record<string, unknown>
+      const reasoning = typeof extraKwargs.reasoning_content === 'string' ? extraKwargs.reasoning_content : ''
+      if (reasoning) {
+        if (!inReasoningField) {
+          chunkText += '<thought>\n'
+          inReasoningField = true
+        }
+        chunkText += reasoning
+      }
+
+      // 兼容纯字符串（含 9gemini 的 <thought> 标签）以及内容块数组
+      if (typeof msg?.content === 'string' && msg.content) {
+        if (inReasoningField) {
+          chunkText += '\n</thought>\n\n'
+          inReasoningField = false
+        }
+        chunkText += msg.content
+      } else if (Array.isArray(msg?.content)) {
+        for (const block of msg.content) {
+          if (typeof block === 'string' && block) {
+            if (inReasoningField) {
+              chunkText += '\n</thought>\n\n'
+              inReasoningField = false
+            }
+            chunkText += block
+          } else if (block && typeof block === 'object') {
+            const b = block as Record<string, unknown>
+            if (b.type === 'thinking' && typeof b.thinking === 'string' && b.thinking) {
+              if (!inReasoningField) {
+                chunkText += '<thought>\n'
+                inReasoningField = true
+              }
+              chunkText += b.thinking
+            } else if (b.type === 'text' && typeof b.text === 'string' && b.text) {
+              if (inReasoningField) {
+                chunkText += '\n</thought>\n\n'
+                inReasoningField = false
+              }
+              chunkText += b.text
+            }
+          }
+        }
+      }
+
+      if (chunkText) {
+        fullContent += chunkText
+        options.onStream(fullContent)
+      }
+    }
+
+    if (inReasoningField) {
+      fullContent += '\n</thought>\n\n'
       options.onStream(fullContent)
     }
   } catch (error) {
     if ((error instanceof Error && error.name === 'AbortError') || options.abortSignal?.aborted) {
-      // Don't mark as error if intentionally aborted
       throw error
     }
     options.errorIssue.value = true
@@ -147,7 +200,7 @@ async function executeAgentFlow(model: BaseChatModel, options: AgentOptions): Pr
         messages: options.messages,
       },
       {
-        recursionLimit: Number(options.recursionLimit), //最大迭代次数
+        recursionLimit: Number(options.recursionLimit),
         signal: options.abortSignal,
         configurable: {
           thread_id: options.threadId,
@@ -179,7 +232,6 @@ async function executeAgentFlow(model: BaseChatModel, options: AgentOptions): Pr
 
       const msg = lastMessage
 
-      // Handle AI messages with tool calls
       if (isAIMessage(msg) && msg.tool_calls?.length) {
         logDiagnostic('log', '[Agent] Tool calls detected', {
           threadId: options.threadId,
@@ -196,7 +248,6 @@ async function executeAgentFlow(model: BaseChatModel, options: AgentOptions): Pr
         }
       }
 
-      // Handle tool result messages
       if (isToolMessage(msg)) {
         const toolName = msg.name || 'unknown'
         const toolContent = String(msg.content || '')
@@ -210,7 +261,6 @@ async function executeAgentFlow(model: BaseChatModel, options: AgentOptions): Pr
         }
       }
 
-      // Handle AI message content (the final response)
       if (isAIMessage(msg) && msg.content) {
         const content = typeof msg.content === 'string' ? msg.content : ''
         if (content && (!msg.tool_calls || msg.tool_calls.length === 0)) {
@@ -234,7 +284,6 @@ async function executeAgentFlow(model: BaseChatModel, options: AgentOptions): Pr
     } else {
       options.errorIssue.value = true
     }
-    // TODO: more specific error handling based on LangGraph error
     logDiagnostic('error', '[Agent] Error', { error, threadId: options.threadId })
   } finally {
     logDiagnostic('log', '[Agent] Flow ended', {
