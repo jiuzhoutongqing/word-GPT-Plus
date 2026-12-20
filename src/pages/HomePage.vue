@@ -17,7 +17,7 @@
       <div class="flex justify-between rounded-sm p-1">
         <div class="flex flex-1 items-center gap-2 text-accent">
           <Sparkles :size="18" />
-          <span class="text-sm font-semibold text-main">Geology</span>
+          <span class="text-sm font-semibold text-main" title="Geology v2.1">Geology</span>
         </div>
         <div class="flex items-center gap-1 rounded-md border border-accent/10">
           <CustomButton
@@ -142,18 +142,16 @@
             class="flex min-w-0 flex-1 flex-col gap-1 group-[.assistant]:items-start group-[.assistant]:text-left group-[.user]:items-end group-[.user]:text-left"
           >
             <div
-              class="group max-w-[95%] rounded-md border border-border-secondary p-1.5 text-sm leading-[1.45] wrap-break-word text-main/90 shadow-sm group-[.assistant]:bg-bg-tertiary group-[.assistant]:text-left group-[.user]:bg-accent/10 group-[.user]:whitespace-pre-wrap"
+              class="group w-full max-w-[96%] rounded-md border border-border-secondary p-2 text-sm leading-[1.5] wrap-break-word text-main/90 shadow-sm group-[.assistant]:bg-bg-tertiary group-[.assistant]:text-left group-[.user]:w-auto group-[.user]:bg-accent/10 group-[.user]:whitespace-pre-wrap"
             >
-              <!-- 等待首字输出时的浅灰胶囊条 -->
+              <!-- 等待首字时的简洁思考条 -->
               <div
                 v-if="isCurrentGenerating(msg, index) && !getMessageText(msg).trim()"
-                class="thought-pill inline-flex max-w-full items-center gap-2 rounded-xl bg-[#f1f3f4] px-3 py-1.5 text-xs font-medium text-slate-600"
+                class="inline-flex max-w-full items-center gap-2 rounded-lg bg-[#f1f3f4] px-2.5 py-1 text-xs font-medium text-slate-600"
               >
                 <Loader2 :size="13" class="shrink-0 animate-spin text-accent" />
-                <span class="truncate">正在深度思考...</span>
-                <span class="shrink-0 rounded-full bg-white px-1.5 py-0.5 text-[11px] font-normal text-slate-500 shadow-xs">
-                  {{ thinkingSeconds.toFixed(1) }}s
-                </span>
+                <span>正在思考...</span>
+                <span class="text-[11px] font-normal text-slate-500">{{ thinkingSeconds.toFixed(1) }}s</span>
               </div>
 
               <template v-else>
@@ -165,13 +163,13 @@
                   />
                   <span v-else-if="segment.type === 'text'">{{ segment.text.trim() }}</span>
 
-                  <!-- 图 2 同款思考胶囊条：实时跳动步骤标题 + 秒表 + 可点击展开完整思考过程 -->
+                  <!-- 1:1 复刻图 2（收起态）与图 3（展开态双层结构） -->
                   <details
                     v-else
-                    class="thought-details group/thought mb-1.5 w-full"
+                    class="thought-outer group/outer mb-2 w-full"
                   >
                     <summary
-                      class="thought-pill inline-flex max-w-full cursor-pointer list-none items-center gap-2 rounded-xl bg-[#f1f3f4] px-3 py-1.5 text-xs font-medium text-slate-600 transition-colors hover:bg-[#e8eaed] select-none"
+                      class="thought-summary inline-flex max-w-full cursor-pointer list-none items-center gap-1.5 rounded-lg py-0.5 text-xs font-medium text-slate-600 transition-colors hover:text-slate-900 select-none"
                     >
                       <Loader2
                         v-if="isThoughtStreaming(msg, index, segment)"
@@ -181,31 +179,73 @@
                       <Sparkles
                         v-else
                         :size="13"
-                        class="shrink-0 text-accent/80"
+                        class="shrink-0 text-slate-500"
                       />
                       <span class="min-w-0 truncate">
-                        {{ getThoughtHeadline(segment.text, isThoughtStreaming(msg, index, segment)) }}
+                        <template v-if="isThoughtStreaming(msg, index, segment)">
+                          {{ getThoughtHeadline(segment.text, true) }}
+                        </template>
+                        <template v-else>
+                          思考过程
+                        </template>
                       </span>
                       <span
                         v-if="getThoughtBadgeSeconds(msg, index, segment)"
-                        class="shrink-0 rounded-full bg-white px-1.5 py-0.5 text-[11px] font-normal text-slate-500 shadow-xs"
+                        class="shrink-0 text-[11px] font-normal text-slate-400"
                       >
                         {{ getThoughtBadgeSeconds(msg, index, segment) }}s
                       </span>
                       <ChevronDown
                         :size="14"
-                        class="shrink-0 text-slate-400 transition-transform group-open/thought:rotate-180"
+                        class="shrink-0 text-slate-400 transition-transform group-open/outer:rotate-180"
                       />
                     </summary>
-                    <div
-                      class="mt-1.5 max-h-60 overflow-y-auto rounded-lg border border-slate-200 bg-slate-50/90 p-2.5 text-xs leading-relaxed whitespace-pre-wrap text-slate-600"
-                    >
-                      {{ formatThoughtBody(segment.text) }}
+
+                    <!-- 展开态：左侧竖线引导 + 内层步骤标题(带绿勾) + 浅灰圆角详情框 + 底部秒数 -->
+                    <div class="mt-1.5 ml-1.5 border-l border-slate-200 pl-3">
+                      <details open class="group/inner">
+                        <summary
+                          class="thought-summary mb-1.5 inline-flex max-w-full cursor-pointer list-none items-center gap-1.5 text-xs font-medium text-slate-700 select-none"
+                        >
+                          <Loader2
+                            v-if="isThoughtStreaming(msg, index, segment)"
+                            :size="12"
+                            class="shrink-0 animate-spin text-accent"
+                          />
+                          <Sparkles
+                            v-else
+                            :size="12"
+                            class="shrink-0 text-slate-500"
+                          />
+                          <span class="min-w-0 truncate">
+                            {{ getThoughtHeadline(segment.text, isThoughtStreaming(msg, index, segment)) }}
+                          </span>
+                          <Check
+                            v-if="!isThoughtStreaming(msg, index, segment)"
+                            :size="13"
+                            class="shrink-0 text-emerald-600"
+                          />
+                          <ChevronDown
+                            :size="13"
+                            class="shrink-0 text-slate-400 transition-transform group-open/inner:rotate-180"
+                          />
+                        </summary>
+                        <div
+                          class="thought-body max-h-64 overflow-y-auto rounded-lg bg-[#f3f4f6] px-3 py-2 text-xs leading-relaxed text-slate-600"
+                          v-html="formatThoughtBodyHtml(segment.text)"
+                        />
+                      </details>
+                      <div
+                        v-if="getThoughtBadgeSeconds(msg, index, segment)"
+                        class="mt-1 text-[11px] text-slate-500"
+                      >
+                        {{ getThoughtBadgeSeconds(msg, index, segment) }}s
+                      </div>
                     </div>
                   </details>
                 </template>
 
-                <!-- 正在流式输出正文时的底部动态状态条（含实时字数） -->
+                <!-- 流式输出正文时的底部动态状态条（含实时字数） -->
                 <div
                   v-if="isCurrentGenerating(msg, index) && getReplyCharCount(msg) > 0"
                   class="mt-1 flex items-center gap-1.5 border-t border-border-secondary/60 pt-1 text-xs text-accent"
@@ -369,6 +409,7 @@ import type { Message } from '@langchain/core/messages'
 import { AIMessage, HumanMessage, SystemMessage } from '@langchain/core/messages'
 import {
   BotMessageSquare,
+  Check,
   ChevronDown,
   Copy,
   FileText,
@@ -425,7 +466,6 @@ const customSystemPrompt = ref<string>('')
 
 const promptSystemMap = new WeakMap<Message, string>()
 const replyDurationMap = new WeakMap<Message, string>()
-// 单独记录每条 AI 回复的“思考阶段耗时”（按索引/消息对象键存，流式替换 AIMessage 实例时不丢失）
 const thoughtDurationByIndex = ref<Record<number, string>>({})
 
 function loadSavedPrompts() {
@@ -920,14 +960,21 @@ Do not perform destructive actions (like clearing the whole document) unless exp
 const standardPrompt = (lang: string) =>
   `You are a helpful Petroleum Geology, Organic Geochemistry, and Cyclostratigraphy specialist. Always reply in Simplified Chinese when the user writes in Chinese (otherwise reply in ${lang}). When structuring headings, start from # (H1), then ## (H2), then ### (H3) consistently; prefer clean Unicode/HTML subscripts rather than $...$ LaTeX wrappers for geological parameters.`
 
+// 引导模型在内部思考与每步小标题中也尽量使用简体中文（不影响最终正文语种）
+const CHINESE_THOUGHT_HINT =
+  '\n\n[内部思考语言偏好] 请尽可能使用简体中文进行内部思考（thinking / thought summary），并将每一步的粗体小标题写成简短清晰的中文（例如：**分析有机碳赋存特征**、**核查最新文献进展**）。注意：此偏好仅作用于内部思考摘要，最终正文输出语言仍严格遵循上述任务要求。'
+
 async function processChat(userMessage: HumanMessage, systemMessage?: string) {
   const settings = settingForm.value
   const { replyLanguage: lang, api: provider } = settings
 
   const isAgentMode = mode.value === 'agent'
 
-  const finalSystemMessage =
+  const baseSystemMessage =
     systemMessage || customSystemPrompt.value || (isAgentMode ? agentPrompt(lang) : standardPrompt(lang))
+  const finalSystemMessage = baseSystemMessage.includes('内部思考语言偏好')
+    ? baseSystemMessage
+    : `${baseSystemMessage}${CHINESE_THOUGHT_HINT}`
 
   promptSystemMap.set(toRaw(userMessage), finalSystemMessage)
   const defaultSystemMessage = new SystemMessage(finalSystemMessage)
@@ -935,7 +982,6 @@ async function processChat(userMessage: HumanMessage, systemMessage?: string) {
   errorIssue.value = false
   history.value.push(userMessage)
 
-  // 向后端发送历史消息时，剔除先前 AI 回复中的 <thought>/<think> 块，节省 Token 且避免混淆模型
   const rawHistory = history.value.map(m => {
     const raw = toRaw(m)
     if (raw instanceof AIMessage) {
@@ -1000,14 +1046,12 @@ async function processChat(userMessage: HumanMessage, systemMessage?: string) {
   await scrollToBottom()
 
   const captureThoughtDuration = (text: string) => {
-    // 思考闭合标签出现（开始输出正文）时，定格本次思考耗时
     if (
       !thoughtDurationByIndex.value[aiDisplayIndex] &&
-      (/<\/(think|thought)>/i.test(text) || /<(think|thought)>/i.test(text) === false)
+      /<\/\s*(think|thought)\s*>/i.test(text) &&
+      thinkingSeconds.value > 0
     ) {
-      if (/<\/(think|thought)>/i.test(text) && thinkingSeconds.value > 0) {
-        thoughtDurationByIndex.value[aiDisplayIndex] = thinkingSeconds.value.toFixed(1)
-      }
+      thoughtDurationByIndex.value[aiDisplayIndex] = thinkingSeconds.value.toFixed(1)
     }
   }
 
@@ -1128,8 +1172,8 @@ const getMessageText = (msg: Message | undefined): string => messageContentToTex
 const cleanMessageText = (msg: Message): string => {
   const raw = getMessageText(msg)
   return raw
-    .replace(/<(think|thought)>[\s\S]*?<\/\1>/gi, '')
-    .replace(/<(think|thought)>[\s\S]*$/gi, '')
+    .replace(/<(think|thought)(?:\s[^>]*)?>[\s\S]*?<\/\s*\1\s*>/gi, '')
+    .replace(/<(think|thought)(?:\s[^>]*)?>[\s\S]*$/gi, '')
     .replace(/\n*\|\>\n*/g, '\n\n')
     .trim()
 }
@@ -1139,7 +1183,7 @@ const splitThinkSegments = (text: string): RenderSegment[] => {
   if (!text) return []
 
   const segments: RenderSegment[] = []
-  const openRe = /<(think|thought)>/i
+  const openRe = /<(think|thought)(?:\s[^>]*)?>/i
   let cursor = 0
 
   while (cursor < text.length) {
@@ -1159,7 +1203,7 @@ const splitThinkSegments = (text: string): RenderSegment[] => {
 
     const tagName = openMatch[1]?.toLowerCase() || 'thought'
     const openLen = openMatch[0].length
-    const closeRe = new RegExp(`</${tagName}>`, 'i')
+    const closeRe = new RegExp(`</\\s*${tagName}\\s*>`, 'i')
     const afterOpen = text.slice(start + openLen)
     const closeMatch = afterOpen.match(closeRe)
 
@@ -1184,26 +1228,54 @@ const splitThinkSegments = (text: string): RenderSegment[] => {
   return segments.filter(segment => segment.text.trim().length > 0)
 }
 
-function formatThoughtBody(text: string): string {
-  return text.replace(/\n*\|\>\n*/g, '\n\n').trim()
+function escapeHtml(str: string): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
 }
 
-// 提取 Gemini 思考摘要中最新出现的 **粗体步骤标题**（还原图 2 效果）
+// 渲染展开态的思考详情（真加粗小标题，去掉 ** 和 |>，复刻图 3 灰框风格）
+function formatThoughtBodyHtml(rawThought: string): string {
+  const cleaned = rawThought.replace(/\n*\|\>\n*/g, '\n\n').trim()
+  if (!cleaned) return ''
+  const lines = cleaned.split('\n')
+  const blocks: string[] = []
+
+  for (const line of lines) {
+    const trimmed = line.trim()
+    if (!trimmed) continue
+    // 整行加粗的小标题（如 **Evaluating recent cyclostratigraphy...**）
+    const titleMatch = trimmed.match(/^\*\*([^*\n]+?)\*\*$/)
+    if (titleMatch?.[1]) {
+      blocks.push(`<div class="thought-step-title">${escapeHtml(titleMatch[1].trim())}</div>`)
+    } else {
+      const safeLine = escapeHtml(trimmed).replace(/\*\*([^*\n]+?)\*\*/g, '<strong>$1</strong>')
+      blocks.push(`<p class="thought-step-p">${safeLine}</p>`)
+    }
+  }
+  return blocks.join('')
+}
+
 function getThoughtHeadline(rawThought: string, isActive: boolean): string {
-  const cleaned = formatThoughtBody(rawThought)
+  const cleaned = rawThought.replace(/\n*\|\>\n*/g, '\n\n').trim()
   if (!cleaned) {
-    return isActive ? '正在深度思考...' : '思考过程'
+    return isActive ? '正在深度思考...' : '分析完成'
   }
   const boldMatches = Array.from(cleaned.matchAll(/\*\*([^*\n]{2,120}?)\*\*/g))
-  const lastBold = boldMatches.at(-1)?.[1]?.trim()
-  if (lastBold) return lastBold
+  const targetBold = isActive ? boldMatches.at(-1)?.[1]?.trim() : boldMatches[0]?.[1]?.trim()
+  if (targetBold) return targetBold
 
   const lines = cleaned
     .split('\n')
     .map(l => l.trim())
     .filter(Boolean)
-  const latestLine = (lines.at(-1) || cleaned).replace(/^#{1,6}\s*/, '').replace(/\*/g, '').trim()
-  if (!latestLine) return isActive ? '正在深度思考...' : '思考过程'
+  const latestLine = ((isActive ? lines.at(-1) : lines[0]) || cleaned)
+    .replace(/^#{1,6}\s*/, '')
+    .replace(/\*/g, '')
+    .trim()
+  if (!latestLine) return isActive ? '正在深度思考...' : '分析完成'
   return latestLine.length > 56 ? `${latestLine.slice(0, 56)}...` : latestLine
 }
 
@@ -1366,8 +1438,27 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-.thought-pill::-webkit-details-marker {
+.thought-summary::-webkit-details-marker {
   display: none;
+}
+
+.thought-body :deep(.thought-step-title) {
+  font-weight: 600;
+  color: #334155;
+  margin-top: 8px;
+  margin-bottom: 3px;
+}
+
+.thought-body :deep(.thought-step-title:first-child) {
+  margin-top: 0;
+}
+
+.thought-body :deep(.thought-step-p) {
+  margin: 0 0 6px;
+}
+
+.thought-body :deep(.thought-step-p:last-child) {
+  margin-bottom: 0;
 }
 
 .geo-chat-md :deep(h1) {
