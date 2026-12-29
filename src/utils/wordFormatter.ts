@@ -1,11 +1,29 @@
 import type { Ref } from 'vue'
 
+interface DocSegment {
+  type: 'md' | 'image'
+  text?: string
+  mimeType?: string
+  base64?: string
+}
+
+const DATA_IMAGE_GLOBAL_RE =
+  /!\[([^\]]*)\]\(data:(image\/(?:png|jpeg|jpg|webp|gif));base64,([A-Za-z0-9+/=\s]+)\)/gi
+
 class WordFormatter {
   private static stripThoughts(text: string): string {
     return text
-      .replace(/<(think|thought)>[\s\S]*?<\/\1>/gi, '')
-      .replace(/<(think|thought)>[\s\S]*$/gi, '')
+      .replace(/<(think|thought)(?:\s[^>]*)?>[\s\S]*?<\/\s*\1\s*>/gi, '')
+      .replace(/<(think|thought)(?:\s[^>]*)?>[\s\S]*$/gi, '')
       .replace(/\n*\|\>\n*/g, '\n\n')
+  }
+
+  private static normalizeImageLines(text: string): string {
+    return text.replace(
+      DATA_IMAGE_GLOBAL_RE,
+      (_m, alt: string, mime: string, b64: string) =>
+        `\n\n![${alt}](data:${mime.toLowerCase()};base64,${b64.replace(/\s+/g, '')})\n\n`,
+    )
   }
 
   private static escapeHtml(str: string): string {
@@ -105,7 +123,7 @@ class WordFormatter {
   }
 
   private static markdownToHtml(markdown: string, forWord: boolean): string {
-    const cleaned = this.stripThoughts(markdown)
+    const cleaned = this.normalizeImageLines(this.stripThoughts(markdown))
       .replace(/\r\n/g, '\n')
       .replace(/\r/g, '\n')
       .trim()
@@ -136,6 +154,23 @@ class WordFormatter {
       }
 
       if (/^([-*_]){3,}$/.test(trimmed)) {
+        i++
+        continue
+      }
+
+      // 独立 Data-URI 图表行（聊天框直接显示高清 PNG；插入 Word 时由原生图片 API 单独处理）
+      const imgMatch = trimmed.match(
+        /^!\[([^\]]*)\]\(data:(image\/(?:png|jpeg|jpg|webp|gif));base64,([A-Za-z0-9+/=]+)\)$/i,
+      )
+      if (imgMatch?.[2] && imgMatch?.[3]) {
+        if (!forWord) {
+          const alt = this.escapeHtml(imgMatch[1] || 'chart')
+          const mime = imgMatch[2].toLowerCase()
+          const b64 = imgMatch[3]
+          blocks.push(
+            `<div style="margin:6px 0;text-align:center;"><img src="data:${mime};base64,${b64}" alt="${alt}" style="max-width:100%;height:auto;border-radius:6px;border:1px solid #cbd5e1;background:#ffffff;" /></div>`,
+          )
+        }
         i++
         continue
       }
@@ -278,12 +313,44 @@ class WordFormatter {
     return blocks.join('')
   }
 
+  private static splitSegmentsForWord(markdown: string): DocSegment[] {
+    const cleaned = this.normalizeImageLines(this.stripThoughts(markdown))
+      .replace(/\r\n/g, '\n')
+      .replace(/\r/g, '\n')
+
+    const segments: DocSegment[] = []
+    const re = new RegExp(DATA_IMAGE_GLOBAL_RE.source, 'gi')
+    let lastIndex = 0
+    let match: RegExpExecArray | null
+
+    while ((match = re.exec(cleaned)) !== null) {
+      if (match.index > lastIndex) {
+        const mdPart = cleaned.slice(lastIndex, match.index).trim()
+        if (mdPart) segments.push({ type: 'md', text: mdPart })
+      }
+      const mimeType = (match[2] || 'image/png').toLowerCase()
+      const base64 = (match[3] || '').replace(/\s+/g, '')
+      if (base64) {
+        segments.push({ type: 'image', mimeType, base64 })
+      }
+      lastIndex = match.index + match[0].length
+    }
+
+    if (lastIndex < cleaned.length) {
+      const tail = cleaned.slice(lastIndex).trim()
+      if (tail) segments.push({ type: 'md', text: tail })
+    }
+
+    return segments
+  }
+
   static toDisplayHtml(markdown: string): string {
     return this.markdownToHtml(markdown, false)
   }
 
   static stripMarkdown(text: string): string {
     return this.stripThoughts(text)
+      .replace(DATA_IMAGE_GLOBAL_RE, '[图表]')
       .replace(/\r\n/g, '\n')
       .replace(/```[\w]*\n?/g, '')
       .replace(/^#{1,6}\s+/gm, '')
@@ -301,22 +368,37 @@ class WordFormatter {
   static async insertFormattedResult(result: string, insertType: Ref<insertTypes>): Promise<void> {
     if (!result || typeof result !== 'string' || insertType.value === 'NoAction') return
 
-    const html = this.markdownToHtml(result, true)
-    if (!html) return
+    const segments = this.splitSegmentsForWord(result)
+    if (segments.length === 0) return
 
     await Word.run(async context => {
-      const range = context.document.getSelection()
+      let anchorRange = context.document.getSelection()
+      let isFirst = true
 
-      switch (insertType.value) {
-        case 'replace':
-          range.insertHtml(html, 'Replace')
-          break
-        case 'append':
-          range.insertHtml(html, 'After')
-          break
-        case 'newLine':
-          range.insertHtml(html, 'After')
-          break
+      for (const seg of segments) {
+        if (seg.type === 'md' && seg.text) {
+          const html = this.markdownToHtml(seg.text, true)
+          if (!html) continue
+          if (isFirst && insertType.value === 'replace') {
+            anchorRange = anchorRange.insertHtml(html, 'Replace')
+          } else {
+            anchorRange = anchorRange.insertHtml(html, 'After')
+          }
+          isFirst = false
+        } else if (seg.type === 'image' && seg.base64) {
+          let imgPara: Word.Paragraph
+          if (isFirst && insertType.value === 'replace') {
+            anchorRange.clear()
+            imgPara = anchorRange.insertParagraph('', 'End')
+          } else {
+            imgPara = anchorRange.insertParagraph('', 'After')
+          }
+          imgPara.alignment = 'Centered'
+          const pic = imgPara.insertInlinePictureFromBase64(seg.base64, 'Start')
+          pic.lockAspectRatio = true
+          anchorRange = imgPara.getRange('End')
+          isFirst = false
+        }
       }
 
       await context.sync()
