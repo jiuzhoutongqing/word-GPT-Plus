@@ -143,6 +143,7 @@ class WordFormatter {
 
     const blocks: string[] = []
     let i = 0
+    let chartIndex = 0
 
     while (i < lines.length) {
       const line = lines[i] ?? ''
@@ -158,17 +159,22 @@ class WordFormatter {
         continue
       }
 
-      // 独立 Data-URI 图表行（聊天框直接显示高清 PNG；插入 Word 时由原生图片 API 单独处理）
+      // 独立 Data-URI 图表行（聊天框直显高清图 + 下载链接；插入 Word 时由原生图片 API 单独处理）
       const imgMatch = trimmed.match(
         /^!\[([^\]]*)\]\(data:(image\/(?:png|jpeg|jpg|webp|gif));base64,([A-Za-z0-9+/=]+)\)$/i,
       )
       if (imgMatch?.[2] && imgMatch?.[3]) {
         if (!forWord) {
-          const alt = this.escapeHtml(imgMatch[1] || 'chart')
+          chartIndex++
+          const alt = this.escapeHtml(imgMatch[1] || `chart-${chartIndex}`)
           const mime = imgMatch[2].toLowerCase()
+          const ext = mime.includes('jpeg') || mime.includes('jpg') ? 'jpg' : 'png'
           const b64 = imgMatch[3]
           blocks.push(
-            `<div style="margin:6px 0;text-align:center;"><img src="data:${mime};base64,${b64}" alt="${alt}" style="max-width:100%;height:auto;border-radius:6px;border:1px solid #cbd5e1;background:#ffffff;" /></div>`,
+            `<div style="margin:6px 0;text-align:center;">` +
+              `<img src="data:${mime};base64,${b64}" alt="${alt}" style="max-width:100%;height:auto;border-radius:6px;border:1px solid #cbd5e1;background:#ffffff;" />` +
+              `<div style="margin-top:3px;"><a href="data:${mime};base64,${b64}" download="geology-chart-${chartIndex}.${ext}" style="font-size:11px;color:#2563eb;text-decoration:none;">下载高清图表 #${chartIndex} (${ext.toUpperCase()})</a></div>` +
+              `</div>`,
           )
         }
         i++
@@ -348,11 +354,20 @@ class WordFormatter {
     return this.markdownToHtml(markdown, false)
   }
 
+  // 保护代码块里的 # 注释和 * 乘号，并清理巨型 base64 图片为 [图表]
   static stripMarkdown(text: string): string {
-    return this.stripThoughts(text)
+    const codeBlocks: string[] = []
+    let work = this.stripThoughts(text)
       .replace(DATA_IMAGE_GLOBAL_RE, '[图表]')
       .replace(/\r\n/g, '\n')
-      .replace(/```[\w]*\n?/g, '')
+
+    work = work.replace(/```[\w]*\n?([\s\S]*?)```/g, (_m, code: string) => {
+      const idx = codeBlocks.length
+      codeBlocks.push(code.trimEnd())
+      return `@@PLAIN_CODE_BLOCK_${idx}@@`
+    })
+
+    work = work
       .replace(/^#{1,6}\s+/gm, '')
       .replace(/^\s*[-*+]\s+/gm, '• ')
       .replace(/^\s*>\s?/gm, '')
@@ -363,6 +378,12 @@ class WordFormatter {
       .replace(/`([^`\n]+)`/g, '$1')
       .replace(/\n{3,}/g, '\n\n')
       .trim()
+
+    codeBlocks.forEach((code, idx) => {
+      work = work.replace(`@@PLAIN_CODE_BLOCK_${idx}@@`, code)
+    })
+
+    return work
   }
 
   static async insertFormattedResult(result: string, insertType: Ref<insertTypes>): Promise<void> {
@@ -386,6 +407,10 @@ class WordFormatter {
           }
           isFirst = false
         } else if (seg.type === 'image' && seg.base64) {
+          // Word insertInlinePictureFromBase64 支持 png/jpeg/gif/bmp
+          if (seg.mimeType && !/^image\/(png|jpeg|jpg|gif)$/i.test(seg.mimeType)) {
+            continue
+          }
           let imgPara: Word.Paragraph
           if (isFirst && insertType.value === 'replace') {
             anchorRange.clear()
